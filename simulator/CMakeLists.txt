@@ -96,6 +96,45 @@ set(EXTERNAL_COMPILE_FLAGS
     "-Wno-error=all -Wno-error=extra -Wno-error=format-nonliteral -Wno-error=init-self -Wno-error=sign-conversion -Wno-error=format-security -Wno-error=missing-declarations -Wno-error=shadow -Wno-error=strict-prototypes -Wno-error=undef -Wno-error=old-style-definition -Wno-error=logical-op"
     CACHE STRING "external compile flags for jerryscript" FORCE)
 
+# ── 诊断构建(issue #4:Ubuntu 四个 JS App 段错误,堆元数据被静默破坏) ──
+# COS_SIM_SANITIZE=address → AddressSanitizer + UndefinedBehaviorSanitizer,
+#   全工程(含 lvgl / jerryscript / cantomk6os_lib / 模拟器 exe)插桩。
+#   ASan 在越界写/释放后使用的【发生现场】立即报错并打印精确 C 栈,
+#   是定位"第一现场"的正解——崩溃点(sni_tb_utf8_sanitize_dup 的 strlen/
+#   malloc)只是堆损坏的第一次显性命中,而非破坏者。
+# 用法(Ubuntu):
+#   cmake -S simulator -B build/sim-asan -DCOS_SIM_SANITIZE=address
+#   cmake --build build/sim-asan -j
+#   ASAN_OPTIONS=detect_leaks=0 ./build/sim-asan/cantomk6os_sim
+#   (detect_leaks=0 关掉 LeakSanitizer:正常退出路径上存在与崩溃无关的
+#    存量泄漏报告,会淹没目标输出;需要查泄漏时去掉该变量即可。)
+# 注意:
+#   - 每个诊断构建必须用独立的 build 目录(本选项把 -O0 -g 写进全局
+#     CMAKE_C_FLAGS,与普通构建共用目录会互相污染缓存);
+#   - 二进制较慢(约 2~3 倍)属正常,定位完成后仍用普通构建;
+#   - Windows/MinGW 未启用(GCC 对 win64 的 ASan 支持不成熟),该选项在
+#     WIN32 下直接忽略并给出提示。
+set(COS_SIM_SANITIZE "" CACHE STRING
+    "simulator diagnostic build: address = ASan+UBSan (empty = off)")
+if(COS_SIM_SANITIZE AND NOT WIN32)
+    if(NOT COS_SIM_SANITIZE STREQUAL "address")
+        message(FATAL_ERROR
+            "COS_SIM_SANITIZE only supports 'address' (got '${COS_SIM_SANITIZE}')")
+    endif()
+    # 直接写全局 CMAKE_C_FLAGS(而非 add_compile_options):jerryscript 的
+    # CMake 会以 jerry_add_flags() 继续追加自己的旗标,lvgl/根目录子工程
+    # 同样继承该变量 → 一次性覆盖全部子工程。-O0 消除优化造成的变量
+    # 重排,-fno-omit-frame-pointer 保证栈回溯完整。
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer -O0 -g")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address")
+    message(STATUS "COS_SIM_SANITIZE=address: ASan+UBSan diagnostic build "
+                   "(use a dedicated build dir; expect ~2-3x slower runtime)")
+elseif(COS_SIM_SANITIZE AND WIN32)
+    message(WARNING
+        "COS_SIM_SANITIZE='${COS_SIM_SANITIZE}' ignored: ASan is not "
+        "enabled on Windows/MinGW builds (use Linux for diagnostics).")
+endif()
+
 # ── LVGL(先建 lvgl 目标,根目录随后复用) ───────────────────────
 # LV_BUILD_CONF_DIR 指向 simulator/ → LVGL 编译时用 simulator/lv_conf.h;
 # os_desktop.cmake 对 lvgl 目标 PUBLIC 注入 LV_CONF_INCLUDE_SIMPLE +

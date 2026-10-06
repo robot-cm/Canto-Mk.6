@@ -212,6 +212,12 @@ void _sys_init_err_handler(const char *err_msg)
  * (实测 FILL-TOP 里面积 57600 的常驻对象之一),故在启动完成后显式删除。 */
 static lv_obj_t *s_logo_container = NULL;
 
+static void _logo_container_deleted_cb(lv_event_t *e)
+{
+    (void)e;
+    s_logo_container = NULL;
+}
+
 void cos_logo_play(bool anim)
 {
     cos_display_set_brightness(COS_DISPLAY_BRIGHTNESS_MAX, COS_DISPLAY_DURATION_OFF, false);
@@ -220,14 +226,18 @@ void cos_logo_play(bool anim)
 
     if (!scr)
     {
-        COS_LOG_W("Active screen not found, creating a new screen for logo");
-        lv_obj_t *scr = lv_obj_create(NULL);
+        scr = lv_obj_create(NULL);
         lv_screen_load(scr);
     }
 
     // Create full screen container
     lv_obj_t *logo_container = lv_obj_create(scr);
     s_logo_container = logo_container;
+    /* 无论本容器被谁删除(显式 cos_logo_hide / 删 active screen 连坐),都先把
+     * 静态指针清掉。这防止指针悬空后被 lv_obj_is_valid() 的"指针身份"匹配误判
+     * 为有效(地址被新对象复用时),进而 lv_obj_delete 误删无辜活对象(ABA)。 */
+    lv_obj_add_event_cb(logo_container, _logo_container_deleted_cb,
+                        LV_EVENT_DELETE, NULL);
     lv_obj_set_style_bg_color(logo_container, COS_COLOR_BLACK, 0);
     lv_obj_set_size(logo_container, lv_pct(100), lv_pct(100));
     lv_obj_set_style_border_width(logo_container, 0, 0);
@@ -250,10 +260,10 @@ void cos_logo_hide(void)
     if (s_logo_container == NULL)
         return;
 
+    /* 容器自身挂了 LV_EVENT_DELETE 回调,删除时会自动清 s_logo_container,
+     * 这里无需再手动置 NULL(置了也无妨,回调是幂等的)。 */
     if (lv_obj_is_valid(s_logo_container))
         lv_obj_delete(s_logo_container);
-
-    s_logo_container = NULL;
 }
 
 void cos_init(void)

@@ -85,11 +85,16 @@ static LONG WINAPI _crash_filter(EXCEPTION_POINTERS *ep)
 }
 #endif /* _WIN32 */
 
-#if !defined(_WIN32)
+#if !defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
 /* Crash localizer for Linux: on SIGSEGV/SIGBUS/SIGABRT dump the faulting
  * address and a backtrace so the reporter can map it with addr2line, mirroring
  * the Windows _crash_filter above (issue #3: Ubuntu builds die with a bare
- * "段错误" and no actionable stack). */
+ * "段错误" and no actionable stack).
+ * Skipped in ASan builds (COS_SIM_SANITIZE=address → __SANITIZE_ADDRESS__):
+ * the sanitizer installs its own SIGSEGV/SIGBUS handler and must keep it —
+ * its report names the exact heap error with the allocating/freeing stacks,
+ * which this generic backtrace cannot provide (installing ours would
+ * override it and downgrade the diagnostics). */
 #include <execinfo.h>
 #include <ucontext.h>
 

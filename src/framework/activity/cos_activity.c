@@ -1310,6 +1310,9 @@ cos_result_t cos_activity_controller_init(cos_activity_t *root_activity)
     {
         if (lv_screen_active())
         {
+            /* 同 cos_activity_create_root():删屏前先移除启动 logo 容器,
+             * 防止 s_logo_container 悬空后被 is_valid 误判(ABA 误删)。 */
+            cos_logo_hide();
             lv_obj_delete(lv_screen_active());
         }
         _activity_ctx.root_screen = lv_obj_create(NULL);
@@ -1456,6 +1459,11 @@ cos_activity_t *cos_activity_create_root(const cos_activity_lifecycle_t *lifecyc
     {
         if (lv_screen_active())
         {
+            /* 删屏会连坐销毁挂在屏上的启动 logo 容器。必须先把 logo 安全移除
+             * (此刻 s_logo_container 仍有效),否则静态指针悬空,主循环后续的
+             * cos_logo_hide() 会因 lv_obj_is_valid() 的地址复用误判而误删
+             * 活对象(ABA),进而破坏 overlay/控制中心的挂载链。 */
+            cos_logo_hide();
             lv_obj_delete(lv_screen_active());
         }
         _activity_ctx.root_screen = lv_obj_create(NULL);

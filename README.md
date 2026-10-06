@@ -150,6 +150,28 @@ cmake -S simulator -B simulator/build
 cmake --build simulator/build -j 8
 ```
 
+#### 3.1 诊断构建（AddressSanitizer，可选，仅 Linux）
+
+排查 issue #4 这类「段错误但崩溃点无辜」的堆损坏（崩溃点是第一次撞上
+已坏的堆元数据，真正动手脚的地方在别处），用 ASan 构建可在**越界写 /
+释放后使用的发生现场**立即报警，并给出精确 C 栈（含分配 / 释放两端的栈）：
+
+```
+cmake -S simulator -B simulator/build-asan -DCOS_SIM_SANITIZE=address
+cmake --build simulator/build-asan -j 8
+ASAN_OPTIONS=detect_leaks=0 ./simulator/build-asan/cantomk6os_sim
+```
+
+- `detect_leaks=0` 关闭 LeakSanitizer：正常退出路径上有与排查目标无关的
+  存量泄漏报告；需要查内存泄漏时去掉该变量即可。
+- 必须用**独立 build 目录**（诊断构建强制 `-O0 -g` 全量插桩，与普通构建
+  共用目录会互相污染 CMake 缓存）；运行速度约为普通构建的 1/2 ~ 1/3，
+  属正常现象，定位完成后切回普通构建即可。
+- 诊断构建下，模拟器自身的 SIGSEGV backtrace（issue #3 机制）会自动
+  让位给 ASan 的信号处理器，不需要也不会打印重复的崩溃栈。
+- Windows/MinGW 构建忽略该选项（GCC 对 win64 的 ASan 支持不成熟），
+  排查请在 Linux 上进行。
+
 ### 4. 运行
 
 Windows 上 `SDL2.dll` 所在目录**必须**在 `PATH` 上，否则报 `0xC0000135` / 退出码 `-1073741515`：
