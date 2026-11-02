@@ -24,6 +24,9 @@ extern "C" {
 #define COS_IMG_LOGO COS_SYS_RES_IMG_DIR "logo.bin"
 #define COS_IMG_ALBUM "/sdcard/theme/icons/album.bin"
 #define COS_IMG_TEXTHUB "/sdcard/theme/icons/texthub.bin"
+/* Video App 图标:/sdcard/theme/icons/videos.bin(由 resources 里的
+ * videos.webp 生成)。文件不存在时回退到通用 app.bin。 */
+#define COS_IMG_VIDEO "/sdcard/theme/icons/videos.bin"
 #define COS_IMG_DICTIONARY "/sdcard/theme/icons/dictionary.bin"
 /* USB MSC App 图标:仓库内无 usb_msc.bin,实际由编译进 Flash 的
  * cos_icon_usb_msc(lv_image_dsc_t)直接作为图标源,此路径仅作占位/回退。 */

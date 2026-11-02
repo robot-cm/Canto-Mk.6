@@ -60,7 +60,6 @@
 #define ALBUM_TIDY_THRESHOLD   100    /* 文件夹内文件数超过该值就拆分 */
 #define ALBUM_TIDY_CHUNK       100    /* 每个拆分后子文件夹最多文件数 */
 #define ALBUM_MAX          256           /* viewer list cap (== FM_MAX_CHILD) */
-#define FM_EXP_MAX         3             /* remembered expanded FM dirs (newest 3) */
 /* Double-tap enters the 1:1 tile view, so the magnification the user gets is
  * (pre-encode long edge) / ALBUM_IMG_MAX: the fit state draws the whole photo
  * inside a 150px box, the tile state paints pre-encoded pixels one screen
@@ -84,12 +83,24 @@
 #define ALBUM_ENC_SIDE_MAX 8192          /* sanity cap on the pre-encode side */
 #define ALBUM_TILE_PITCH_MAX 1024        /* sanity cap on the tile pitch      */
 
-/* File manager (lazy tree) */
+/* File manager (single-folder window, like a desktop OS file manager).
+ * A trailing '/' in ALBUM_DIR would produce "album//name", and many FS layers
+ * do not collapse a doubled separator, so directory joins here use the
+ * "/sdcard/album" form (ALBUM_FM_ROOT). */
+#define ALBUM_FM_ROOT      "/sdcard/album"
 #define FM_MAX_CHILD       256           /* max entries read per directory     */
 #define FM_MAX_VISIBLE     2048          /* visible rows cap (model only)      */
-#define FM_OVERSCAN        3             /* rows kept above/below viewport     */
-#define FM_ROW_H           36            /* row height (spacious)              */
-#define FM_DEPTH_MAX       6             /* max tree depth                     */
+#define FM_OVERSCAN        2             /* rows kept above/below viewport     */
+#define FM_ROW_H           32            /* row height (spacious, 4 rows/148px) */
+
+/* FM header: [up] | path (pixel-marquee) | [close] */
+#define FM_HDR_Y           8
+#define FM_BTN_SZ          24
+#define FM_HDR_GAP         6
+#define FM_PATH_W          144
+#define FM_PATH_H          18
+#define FM_MARQ_STEP       1             /* px per tick (25px/s)               */
+#define FM_MARQ_MS         40
 
 #define ALBUM_NAME_W       132           /* scrolling name label width      */
 #define ALBUM_WORK_SIZE    8192          /* TJpgDec working pool (PSRAM)    */
@@ -155,34 +166,32 @@ static int  s_tcols = 0, s_trows = 0;    /* tile grid */
 static int  s_ts = ALBUM_VIEW;           /* tile edge (from meta, default 240) */
 static int  s_view_x = 0, s_view_y = 0;  /* viewport origin in original px */
 
-/* File manager node (lazy-loaded tree, children are one array) */
-typedef struct _fm_node_t
-{
-    char name[COS_FS_NAME_MAX];
-    char path[COS_FS_PATH_MAX];
-    bool is_dir;
-    bool loaded;
-    bool expanded;
-    int  depth;
-    int  child_count;
-    struct _fm_node_t *children; /* malloc'd array, freed with subtree */
-} _fm_node_t;
-
+/* File manager entry: one row of the folder currently shown. Flat — the FM
+ * is a single-folder window, never a tree. */
 typedef struct
 {
-    _fm_node_t *node;
-    int         depth;
-} _fm_item_t;
+    char name[COS_FS_NAME_MAX];
+    bool is_dir;
+    bool is_parent;          /* synthetic ".." row: go up one level */
+} _fm_entry_t;
 
 static bool s_fm_open;
 static lv_obj_t *s_fm_mask, *s_fm_panel, *s_fm_title, *s_fm_list;
+static lv_obj_t *s_fm_up_btn, *s_fm_up_lbl;      /* [↑] parent button      */
+static lv_obj_t *s_fm_path_hack;                 /* unclipped marquee host */
+static lv_obj_t *s_fm_empty;                     /* "EMPTY FOLDER" label   */
 static lv_obj_t *s_fm_pos_btn, *s_fm_pos_img;    /* bottom floating locate */
-static _fm_node_t *s_fm_root;
-static _fm_item_t *s_fm_items;
+static _fm_entry_t *s_fm_items;                  /* entries of s_fm_dir    */
 static int s_fm_item_count;
 static int s_fm_cap;                       /* allocated items capacity */
 static lv_obj_t *s_fm_cont;                /* virtual rows container   */
 static int s_fm_win_first = -1, s_fm_win_last = -1;  /* rendered range */
+static char s_fm_dir[COS_FS_PATH_MAX];     /* folder shown by the FM    */
+/* path marquee state */
+static lv_timer_t *s_fm_marq;
+static int         s_fm_marq_x;
+static int32_t     s_fm_marq_seg;
+static bool        s_fm_marq_on;
 
 /* Stars (favorites) overlay — flat list of paths from ALBUM_STARS_FILE */
 static bool s_stars_open;
@@ -244,29 +253,20 @@ static bool _png_dim(const char *path, uint32_t *w, uint32_t *h)
 
 /* ------------------------------------------------------------------ */
 /* History: line 1 = last viewed image (resumed on enter, like TextHub);
- * line 2 = FM anchor (last image opened from the file manager, used to
- * restore the FM scroll position when the FM opens).                 */
+ * line 2 = FM anchor (last image opened from the file manager);
+ * line 3 = FM current folder (reopened on the next FM open).          */
 /* ------------------------------------------------------------------ */
 
 static char s_hist_img[COS_FS_PATH_MAX];
 static char s_fm_anchor[COS_FS_PATH_MAX];
 
-/* FM 展开记录:上次 FM 打开时展开过的目录(最多 FM_EXP_MAX 个,行尾最新) */
-static char s_fm_exp[FM_EXP_MAX][COS_FS_PATH_MAX];
-static int  s_fm_exp_count;
-
 static void _history_flush(void)
 {
-    char buf[COS_FS_PATH_MAX * 6 + 16];
-    int n = snprintf(buf, sizeof(buf), "%s\n%s\n", s_hist_img, s_fm_anchor);
-    /* line 3: 最近展开的文件夹(最多 3 个,| 分隔,行尾最新) */
-    for (int i = 0; i < s_fm_exp_count && n > 0 && n < (int)sizeof(buf); i++) {
-        n += snprintf(buf + n, sizeof(buf) - (size_t)n, "%s%s",
-                      i ? "|" : "", s_fm_exp[i]);
-    }
+    char buf[COS_FS_PATH_MAX * 3 + 16];
+    int n = snprintf(buf, sizeof(buf), "%s\n%s\n%s\n",
+                     s_hist_img, s_fm_anchor, s_fm_dir);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
-    snprintf(buf + n, sizeof(buf) - (size_t)n, "\n");
     cos_storage_mkdir_recursive(ALBUM_HIST_DIR);
     cos_storage_write_file(ALBUM_HIST_FILE, buf, strlen(buf));
 }
@@ -285,71 +285,6 @@ static void _write_fm_anchor(const char *path)
     strncpy(s_fm_anchor, path, sizeof(s_fm_anchor) - 1);
     s_fm_anchor[sizeof(s_fm_anchor) - 1] = '\0';
     _history_flush();
-}
-
-/* 解析历史中的展开记录行:"p1|p2|p3"(行尾最新),只取最新 FM_EXP_MAX 个 */
-static void _fm_exp_parse(const char *line)
-{
-    s_fm_exp_count = 0;
-    if (!line || !line[0]) return;
-    const char *tok = line;
-    while (tok && *tok && s_fm_exp_count < FM_EXP_MAX) {
-        const char *sep = strchr(tok, '|');
-        size_t len = sep ? (size_t)(sep - tok) : strlen(tok);
-        if (len > 0 && len < COS_FS_PATH_MAX &&
-            strncmp(tok, ALBUM_DIR, strlen(ALBUM_DIR)) == 0) {
-            memcpy(s_fm_exp[s_fm_exp_count], tok, len);
-            s_fm_exp[s_fm_exp_count][len] = '\0';
-            s_fm_exp_count++;
-        }
-        if (!sep) break;
-        tok = sep + 1;
-    }
-}
-
-/* 展开一个目录:已存在则移到末尾(最新);超过 FM_EXP_MAX 个则丢弃最旧 */
-static void _fm_exp_add(const char *path)
-{
-    if (!path || !path[0]) return;
-    for (int i = 0; i < s_fm_exp_count; i++) {
-        if (strcmp(s_fm_exp[i], path) == 0) {
-            if (i != s_fm_exp_count - 1) {
-                memmove(&s_fm_exp[i], &s_fm_exp[i + 1],
-                        (size_t)(s_fm_exp_count - 1 - i) * sizeof(s_fm_exp[0]));
-                s_fm_exp_count--;
-                strncpy(s_fm_exp[s_fm_exp_count], path,
-                        sizeof(s_fm_exp[0]) - 1);
-                s_fm_exp[s_fm_exp_count][sizeof(s_fm_exp[0]) - 1] = '\0';
-                s_fm_exp_count++;
-            }
-            _history_flush();
-            return;
-        }
-    }
-    if (s_fm_exp_count >= FM_EXP_MAX) {
-        memmove(&s_fm_exp[0], &s_fm_exp[1],
-                (size_t)(s_fm_exp_count - 1) * sizeof(s_fm_exp[0]));
-        s_fm_exp_count--;
-    }
-    strncpy(s_fm_exp[s_fm_exp_count], path, sizeof(s_fm_exp[0]) - 1);
-    s_fm_exp[s_fm_exp_count][sizeof(s_fm_exp[0]) - 1] = '\0';
-    s_fm_exp_count++;
-    _history_flush();
-}
-
-/* 收起一个目录:历史中包含才删除,否则不处理 */
-static void _fm_exp_remove(const char *path)
-{
-    if (!path || !path[0]) return;
-    for (int i = 0; i < s_fm_exp_count; i++) {
-        if (strcmp(s_fm_exp[i], path) == 0) {
-            memmove(&s_fm_exp[i], &s_fm_exp[i + 1],
-                    (size_t)(s_fm_exp_count - 1 - i) * sizeof(s_fm_exp[0]));
-            s_fm_exp_count--;
-            _history_flush();
-            return;
-        }
-    }
 }
 
 /* Trim trailing CR / spaces in place. Returns the trimmed length. */
@@ -401,13 +336,21 @@ static bool _read_history(char *out, size_t out_size)
             strncpy(s_fm_anchor, l2, sizeof(s_fm_anchor) - 1);
             s_fm_anchor[sizeof(s_fm_anchor) - 1] = '\0';
         }
-        /* line 3: 最近展开的文件夹(最多 3 个,| 分隔,行尾最新) */
+        /* line 3: FM 当前浏览目录(单文件夹窗口)。只接受"根目录或其子路径 +
+         * 真实目录";旧版的展开记录行(含 '|')会校验失败,自动回落根目录。 */
         if (nl2 && nl2[1] != '\0') {
             char *l3 = nl2 + 1;
             char *nl3 = strchr(l3, '\n');
             if (nl3) *nl3 = '\0';
-            _trim_line(l3);
-            _fm_exp_parse(l3);
+            size_t l3len = _trim_line(l3);
+            size_t rl = strlen(ALBUM_FM_ROOT);
+            if (l3len > 0 && l3len < COS_FS_PATH_MAX &&
+                strncmp(l3, ALBUM_FM_ROOT, rl) == 0 &&
+                (l3[rl] == '\0' || l3[rl] == '/') &&
+                cos_storage_is_dir(l3)) {
+                strncpy(s_fm_dir, l3, sizeof(s_fm_dir) - 1);
+                s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
+            }
         }
     }
     cos_free(content);
@@ -1170,272 +1113,212 @@ static void _show_current(void)
 }
 
 /* ------------------------------------------------------------------ */
-/* File manager (lazy tree, no thumbnails)                            */
+/* File manager (single-folder window, no thumbnails)                  */
 /* ------------------------------------------------------------------ */
+/* 与常见桌面 OS 的文件管理器一致:一次只列出一个文件夹,没有树形层级。
+ *   - 头部: [↑] 上一级按钮 + 当前路径(过长时像素级滚动) + [X] 关闭。
+ *   - 列表: 当前文件夹下的子文件夹 + 图片(.jpg/.jpeg/.png),目录在前。
+ *   - 点目录 = 进入该目录;点图片 = 打开查看器。
+ *   - 已在根目录(ALBUM_FM_ROOT)时 [↑] 变暗且无动作。
+ * 内存:只保留当前目录的条目数组(≤ FM_MAX_CHILD 项),切换目录即释放。 */
 
-static void _fm_children_free(_fm_node_t *n)
+/* "/a/b/c" -> "/a/b";已是根或无法拆分时返回 false。 */
+static bool _parent_of(const char *path, char *out, size_t sz)
 {
-    if (!n) return;
-    if (n->children) {
-        for (int i = 0; i < n->child_count; i++) {
-            _fm_children_free(&n->children[i]);
-        }
-        cos_free(n->children);
-        n->children = NULL;
+    if (!path || !path[0]) return false;
+    size_t len = strlen(path);
+    while (len > 1 && path[len - 1] == '/') len--;      /* 去掉尾部 '/' */
+
+    const char *slash = NULL;
+    for (int i = (int)len - 1; i >= 0; i--) {
+        if (path[i] == '/') { slash = path + i; break; }
     }
-    n->child_count = 0;
-    n->loaded = false;
-    n->expanded = false;
+    if (!slash) return false;
+    size_t pl = (size_t)(slash - path);
+    if (pl >= sz) return false;
+    if (pl == 0) pl = 1;                                 /* "/x" -> "/" */
+    memcpy(out, path, pl);
+    out[pl] = '\0';
+    return true;
 }
 
 static int _fm_cmp(const void *a, const void *b)
 {
-    const _fm_node_t *na = (const _fm_node_t *)a;
-    const _fm_node_t *nb = (const _fm_node_t *)b;
-    if (na->is_dir != nb->is_dir) return nb->is_dir - na->is_dir;
-    return strcasecmp(na->name, nb->name);
+    const _fm_entry_t *ea = (const _fm_entry_t *)a;
+    const _fm_entry_t *eb = (const _fm_entry_t *)b;
+    if (ea->is_parent != eb->is_parent) return ea->is_parent ? -1 : 1; /* ".." first */
+    if (ea->is_dir != eb->is_dir) return eb->is_dir - ea->is_dir;  /* dirs first */
+    return strcasecmp(ea->name, eb->name);
 }
 
-/* Lazy load: read one directory into an array of children nodes. */
-static bool _fm_node_load(_fm_node_t *n)
+static void _fm_items_free(void)
 {
-    if (n->loaded) return true;
-    if (n->depth >= FM_DEPTH_MAX) { n->loaded = true; return false; }
-
-    /* pass 1: count entries */
-    cos_dir_t d = cos_storage_dir_open(n->path);
-    if (!d) {
-        /* 不置 loaded=true:打开失败可重试,否则目录会永久显示为空 */
-        COS_LOG_W("Album: opendir FAIL %s (retryable)", n->path);
-        return false;
+    if (s_fm_items) {
+        cos_free(s_fm_items);
+        s_fm_items = NULL;
     }
-    int cnt = 0;
-    char name[COS_FS_NAME_MAX];
-    while (cos_storage_dir_read(d, name, sizeof(name)) == COS_OK) {
-        if (name[0] == '\0' || name[0] == '.') continue;
-        if (++cnt > FM_MAX_CHILD) { cnt = FM_MAX_CHILD; break; }
-    }
-    cos_storage_dir_close(d);
-    COS_LOG_I("Album: dir %s raw=%d", n->path, cnt);
-
-    if (cnt == 0) { n->loaded = true; return false; }
-
-    _fm_node_t *arr = (_fm_node_t *)cos_malloc_zeroed((size_t)cnt * sizeof(_fm_node_t));
-    if (!arr) { n->loaded = true; return false; }
-
-    /* pass 2: fill, keeping only directories + images */
-    d = cos_storage_dir_open(n->path);
-    if (!d) { cos_free(arr); n->loaded = true; return false; }
-    int i = 0;
-    while (i < cnt && cos_storage_dir_read(d, name, sizeof(name)) == COS_OK) {
-        if (name[0] == '\0' || name[0] == '.') continue;
-        char full[COS_FS_PATH_MAX];
-        size_t dl = strlen(n->path), nl = strlen(name);
-        if (dl + 1 + nl + 1 > sizeof(full)) continue;
-        memcpy(full, n->path, dl);
-        full[dl] = '/';
-        strcpy(full + dl + 1, name);
-
-        bool is_dir = cos_storage_is_dir(full);
-        if (!is_dir && !_is_image_ext(name)) continue; /* only dirs + images */
-
-        _fm_node_t *c = &arr[i];
-        strncpy(c->name, name, sizeof(c->name) - 1);
-        c->name[sizeof(c->name) - 1] = '\0';
-        strncpy(c->path, full, sizeof(c->path) - 1);
-        c->path[sizeof(c->path) - 1] = '\0';
-        c->is_dir = is_dir;
-        c->depth  = n->depth + 1;
-        i++;
-        if (i >= FM_MAX_CHILD) break;
-    }
-    cos_storage_dir_close(d);
-
-    n->children = arr;
-    n->child_count = i;
-    n->loaded = true;
-    if (i > 1) {
-        qsort(arr, (size_t)i, sizeof(_fm_node_t), _fm_cmp);
-    }
-    COS_LOG_I("Album: dir %s children=%d", n->path, i);
-    return i > 0;
-}
-
-/* 先数可见行再按需扩容模型数组:固定容量会截断大目录,导致定位找不到目标行 */
-static int _fm_count_items(_fm_node_t *n)
-{
-    if (!n) return 0;
-    int c = 1;
-    if (n->is_dir && n->expanded && n->children) {
-        for (int i = 0; i < n->child_count; i++) {
-            c += _fm_count_items(&n->children[i]);
-        }
-    }
-    return c;
+    s_fm_item_count = 0;
+    s_fm_cap = 0;
 }
 
 static bool _fm_items_reserve(int need)
 {
     if (need <= s_fm_cap) return true;
-    int cap = s_fm_cap > 0 ? s_fm_cap : 160;
-    while (cap < need) cap *= 2;
-    if (cap > FM_MAX_VISIBLE) cap = FM_MAX_VISIBLE;
-    if (need > cap) return false;
-    size_t bytes = (size_t)cap * sizeof(_fm_item_t);
-    _fm_item_t *p = s_fm_items ? (_fm_item_t *)cos_realloc(s_fm_items, bytes)
-                               : (_fm_item_t *)cos_malloc(bytes);
+    if (need <= 0) return true;
+    if (need > FM_MAX_VISIBLE) need = FM_MAX_VISIBLE;
+
+    _fm_entry_t *p = (_fm_entry_t *)cos_realloc(s_fm_items,
+                                               (size_t)need * sizeof(_fm_entry_t));
     if (!p) {
         COS_LOG_E("Album: items grow FAIL need=%d", need);
         return false;
     }
     s_fm_items = p;
-    s_fm_cap   = cap;
+    s_fm_cap   = need;
     return true;
 }
 
-static void _fm_build_items(_fm_node_t *n, int depth, int *cnt)
+/* 收集 dir 下的条目(不递归):目录 + 图片文件。 */
+static int _fm_read_dir(const char *dir)
 {
-    if (!n) return;
-    s_fm_items[*cnt].node = n;
-    s_fm_items[*cnt].depth = depth;
-    (*cnt)++;
+    _fm_items_free();
+    if (!dir || !dir[0]) return 0;
 
-    /* only directories recurse (images are leaves: click opens them) */
-    if (n->is_dir && n->expanded && n->children) {
-        for (int i = 0; i < n->child_count; i++) {
-            _fm_build_items(&n->children[i], depth + 1, cnt);
-        }
+    cos_dir_t d = cos_storage_dir_open(dir);
+    if (!d) {
+        COS_LOG_W("Album: opendir FAIL %s", dir);
+        return 0;
     }
+
+    size_t dl = strlen(dir);
+    bool slash_tail = (dl > 0 && dir[dl - 1] == '/');
+    int cnt = 0;
+    char name[COS_FS_NAME_MAX];
+    while (cos_storage_dir_read(d, name, sizeof(name)) == COS_OK) {
+        if (name[0] == '\0' || name[0] == '.') continue;  /* . .. .thumb   */
+        char full[COS_FS_PATH_MAX];
+        size_t nl = strlen(name);
+        if (dl + nl + 2 > sizeof(full)) continue;          /* path too long */
+        memcpy(full, dir, dl);
+        if (!slash_tail) full[dl] = '/';
+        strcpy(full + dl + (slash_tail ? 0 : 1), name);
+
+        bool is_dir = cos_storage_is_dir(full);
+        if (!is_dir && !_is_image_ext(name)) continue;      /* dirs + images */
+
+        if (!_fm_items_reserve(cnt + 1)) break;
+        _fm_entry_t *e = &s_fm_items[cnt];
+        strncpy(e->name, name, sizeof(e->name) - 1);
+        e->name[sizeof(e->name) - 1] = '\0';
+        e->is_dir = is_dir;
+        e->is_parent = false;      /* realloc'd memory is not zeroed */
+        cnt++;
+        if (cnt >= FM_MAX_CHILD) break;
+    }
+    cos_storage_dir_close(d);
+
+    /* synthetic ".." row: only off the root, so it can never escape it */
+    if (strcmp(dir, ALBUM_FM_ROOT) != 0 && cnt < FM_MAX_CHILD &&
+        _fm_items_reserve(cnt + 1)) {
+        _fm_entry_t *e = &s_fm_items[cnt];
+        strncpy(e->name, "..", sizeof(e->name) - 1);
+        e->name[sizeof(e->name) - 1] = '\0';
+        e->is_dir = true;
+        e->is_parent = true;
+        cnt++;
+    }
+
+    if (cnt > 1) qsort(s_fm_items, (size_t)cnt, sizeof(_fm_entry_t), _fm_cmp);
+    s_fm_item_count = cnt;
+    COS_LOG_I("Album: dir %s entries=%d", dir, cnt);
+    return cnt;
 }
 
-static void _fm_row_cb(lv_event_t *e); /* fwd decl */
-static void _fm_arrow_cb(lv_event_t *e);
+/* ---------------- header path label: pixel marquee ---------------- */
+
+static void _fm_marq_stop(void)
+{
+    if (s_fm_marq) {
+        lv_timer_delete(s_fm_marq);
+        s_fm_marq = NULL;
+    }
+    s_fm_marq_on  = false;
+    s_fm_marq_x   = 0;
+    s_fm_marq_seg = 0;
+}
+
+static void _fm_marq_cb(lv_timer_t *t)
+{
+    (void)t;
+    if (!s_fm_title || !s_fm_marq_on) return;
+    s_fm_marq_x -= FM_MARQ_STEP;
+    if (s_fm_marq_x <= -s_fm_marq_seg) s_fm_marq_x += s_fm_marq_seg;
+    lv_obj_set_x(s_fm_title, s_fm_marq_x);
+}
+
+/* 估算单行像素宽度(13px 档:ASCII 7px,其余按全角 13px)。 */
+static int32_t _fm_text_px(const char *s)
+{
+    int32_t w = 0;
+    const unsigned char *p = (const unsigned char *)s;
+    while (*p) {
+        if (*p < 0x80) { w += 7; p++; continue; }
+        int extra = ((*p & 0xE0) == 0xC0) ? 1
+                  : ((*p & 0xF0) == 0xE0) ? 2
+                  : ((*p & 0xF8) == 0xF0) ? 3 : 0;
+        w += 13;
+        p++;
+        for (int i = 0; i < extra && *p; i++) p++;
+    }
+    return w;
+}
+
+/* 更新头部路径:放得下静态显示,放不下 1px/40ms 滚动回绕。 */
+static void _fm_set_path(const char *path)
+{
+    if (!s_fm_title) return;
+    const char *txt = (path && path[0]) ? path : ALBUM_FM_ROOT;
+    lv_label_set_text(s_fm_title, txt);
+
+    _fm_marq_stop();
+    lv_obj_set_x(s_fm_title, 0);
+    lv_obj_set_width(s_fm_title, FM_PATH_W);
+    lv_obj_update_layout(s_fm_title);
+
+    int32_t est  = _fm_text_px(txt);
+    int32_t need = lv_obj_get_width(s_fm_title);
+    if (need < est) need = est;
+    if (need <= FM_PATH_W) return;
+
+    lv_obj_set_width(s_fm_title, need);
+    s_fm_marq_seg = need + 24;
+    s_fm_marq_x   = 0;
+    s_fm_marq_on  = true;
+    s_fm_marq = lv_timer_create(_fm_marq_cb, FM_MARQ_MS, NULL);
+}
+
+/* ---------------- list rendering (virtual) ---------------- */
+
+static void _fm_row_cb(lv_event_t *e);   /* fwd decl */
 static void _fm_make_row(int i);
 static void _fm_update_window(bool force);
 static void _fm_list_scroll_cb(lv_event_t *e);
+static void _fm_rebuild(void);
+static void _fm_nav(const char *dir);
+static void _fm_empty_update(void);
+static void _fm_close(void);
 
-static void _fm_rebuild(void)
-{
-    if (!s_fm_open || !s_fm_list) {
-        COS_LOG_W("Album: rebuild skip open=%d list=%p", s_fm_open, (void *)s_fm_list);
-        return;
-    }
-
-    /* 保存滚动位置:clean 后内容高度归零,LVGL 会把 scroll 清零导致
-     * 展开/收起后跳回列表顶部 */
-    int32_t scroll_y = lv_obj_get_scroll_y(s_fm_list);
-
-    if (!s_fm_root) {
-        COS_LOG_E("Album: rebuild root NULL");
-        return;
-    }
-    if (!s_fm_root->loaded) _fm_node_load(s_fm_root);
-
-    int need = _fm_count_items(s_fm_root);
-    if (!_fm_items_reserve(need)) return;
-
-    int cnt = 0;
-    _fm_build_items(s_fm_root, 0, &cnt);
-    s_fm_item_count = cnt;
-
-    /* 虚拟列表容器:高度 = 全部行高,行只在视口附近按需创建,避免一次
-     * 创建上百行阻塞 UI 任务(真机会触发 task_wdt) */
-    if (!s_fm_cont) {
-        s_fm_cont = lv_obj_create(s_fm_list);
-        lv_obj_remove_style_all(s_fm_cont);
-        lv_obj_clear_flag(s_fm_cont, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_clear_flag(s_fm_cont, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_set_pos(s_fm_cont, 0, 0);
-        lv_obj_add_event_cb(s_fm_list, _fm_list_scroll_cb, LV_EVENT_SCROLL, NULL);
-    }
-    int list_w = lv_obj_get_width(s_fm_list);
-    if (list_w <= 0) list_w = 196;
-    lv_obj_set_size(s_fm_cont, list_w, cnt > 0 ? cnt * FM_ROW_H : 1);
-    lv_obj_clean(s_fm_cont);
-    s_fm_win_first = s_fm_win_last = -1;
-
-    if (scroll_y > 0) lv_obj_scroll_to_y(s_fm_list, scroll_y, LV_ANIM_OFF);
-    _fm_update_window(true);
-}
-
-/* 创建第 i 行(索引基于扁平模型 s_fm_items) */
-static void _fm_make_row(int i)
-{
-    {
-        _fm_node_t *node = s_fm_items[i].node;
-        int depth = s_fm_items[i].depth;
-        int list_w = lv_obj_get_width(s_fm_cont);
-        if (list_w <= 0) list_w = 196;
-        int name_w = list_w - 30 - 8; /* indent room + arrow */
-
-        lv_obj_t *row = lv_button_create(s_fm_cont);
-        lv_obj_remove_style_all(row);
-        lv_obj_set_size(row, list_w, FM_ROW_H);
-        /* rows must not be scroll targets or they swallow the drag gesture */
-        lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
-        lv_obj_set_style_bg_color(row, lv_color_hex(_UI_TEXT), 0);
-        lv_obj_set_style_bg_opa(row, i % 2 ? 10 : 0, 0);   /* faint zebra */
-        lv_obj_set_style_radius(row, 8, 0);
-        lv_obj_set_style_border_width(row, 0, 0);
-        lv_obj_set_style_pad_all(row, 0, 0);
-        lv_obj_set_pos(row, 0, i * FM_ROW_H);
-
-        char rowbuf[COS_FS_NAME_MAX + 4];
-        if (node->is_dir) {
-            snprintf(rowbuf, sizeof(rowbuf), "%s/", node->name);
-        } else {
-            snprintf(rowbuf, sizeof(rowbuf), "%s", node->name);
-        }
-
-        lv_obj_t *lbl = lv_label_create(row);
-        /* 文件名可能含中文:必须走带 CJK 字形的字体档,不能用 lv_font_montserrat_*
-         * (纯 ASCII,中文会渲染成下划线)。
-         * 13px 档链路:jbm_13 → han_sans_13(GB2312 一级 3755 字)
-         *            → han_sans_16(175 字) → han_sans_22(GB2312 全量 6749 字),
-         * 即常用简体字全覆盖,仅二级字库外的生僻字(垚/玥/燊 等)会缺失。
-         * 另:文件名本身能否带中文由 FATFS 决定(见 sdkconfig.defaults 的
-         * CONFIG_FATFS_CODEPAGE_936 + API_ENCODING_UTF_8);若那两项缺失,
-         * 中文名在 readdir 阶段就被替换成 '_' 并退化为 8.3 短名,与本处无关。 */
-        cos_label_set_font_size(lbl, COS_FONT_SIZE_MICRO);
-        lv_obj_set_style_text_color(lbl, node->is_dir ? lv_color_hex(_UI_ACCENT)
-                                                      : lv_color_hex(_UI_TEXT), 0);
-        lv_obj_set_style_text_opa(lbl, LV_OPA_COVER, 0);
-        lv_obj_set_width(lbl, name_w);
-        lv_obj_align(lbl, LV_ALIGN_LEFT_MID, 8 + depth * 12, 0);
-        lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_CLIP);
-        lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
-        lv_label_set_text(lbl, rowbuf);
-        lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
-        lv_obj_remove_flag(lbl, LV_OBJ_FLAG_SCROLLABLE);
-
-        {
-            /* 箭头是唯一可点热区:文件夹点箭头展开/收起,文件点箭头直接打开
-             * (点行本身不反应)。文件夹展开时显示下箭头,其余显示右箭头。 */
-            lv_obj_t *arrbtn = lv_button_create(row);
-            lv_obj_remove_style_all(arrbtn);
-            lv_obj_set_size(arrbtn, 34, FM_ROW_H);
-            lv_obj_align(arrbtn, LV_ALIGN_RIGHT_MID, -2, 0);
-            lv_obj_clear_flag(arrbtn, LV_OBJ_FLAG_SCROLLABLE);
-            lv_obj_set_style_bg_opa(arrbtn, 0, 0);
-            lv_obj_set_style_bg_opa(arrbtn, 60, LV_STATE_PRESSED);
-            lv_obj_set_style_radius(arrbtn, 6, 0);
-            lv_obj_add_event_cb(arrbtn, _fm_arrow_cb, LV_EVENT_CLICKED, node);
-            lv_obj_t *arr = lv_label_create(arrbtn);
-            lv_obj_set_style_text_font(arr, &COS_FONT_ICON, 0);
-            lv_obj_set_style_text_color(arr, lv_color_hex(_UI_DIM), 0);
-            lv_label_set_text(arr, node->expanded ? RI_ARROW_DOWN_S_LINE
-                                                  : RI_ARROW_RIGHT_S_LINE);
-            lv_obj_center(arr);
-        }
-
-        lv_obj_add_event_cb(row, _fm_row_cb, LV_EVENT_CLICKED, node);
-    }
-}
-
-/* 只渲染视口附近的行(虚拟列表),窗口移动才重建 */
+/* 只渲染视口附近的行(虚拟列表),避免一次创建上百行阻塞 UI 任务 */
 static void _fm_update_window(bool force)
 {
-    if (!s_fm_list || !s_fm_cont || s_fm_item_count <= 0) return;
+    if (!s_fm_list || !s_fm_cont) return;
+
+    if (s_fm_item_count <= 0) {
+        lv_obj_clean(s_fm_cont);
+        lv_obj_set_size(s_fm_cont, 196, 1);
+        s_fm_win_first = s_fm_win_last = -1;
+        return;
+    }
 
     int32_t sy = lv_obj_get_scroll_y(s_fm_list);
     int32_t h  = lv_obj_get_height(s_fm_list);
@@ -1459,185 +1342,181 @@ static void _fm_list_scroll_cb(lv_event_t *e)
     _fm_update_window(false);
 }
 
-static void _fm_close(void)
+/* 创建第 i 行(索引基于 s_fm_items) */
+static void _fm_make_row(int i)
 {
-    if (!s_fm_open) return;
-    s_fm_open = false;
+    _fm_entry_t *e = &s_fm_items[i];
 
-    if (s_fm_items) { cos_free(s_fm_items); s_fm_items = NULL; }
-    s_fm_item_count = 0;
-    s_fm_cap = 0;
-    s_fm_cont = NULL;                    /* deleted with the list */
+    lv_obj_t *row = lv_button_create(s_fm_cont);
+    lv_obj_remove_style_all(row);
+    /* 固定宽度:刚创建时 s_fm_cont 尚未布局,get_width() 返回 0 */
+    lv_obj_set_size(row, 196, FM_ROW_H);
+    /* 行不能是滚动目标,否则会吞掉拖动手势 */
+    lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_color(row, lv_color_hex(_UI_TEXT), 0);
+    lv_obj_set_style_bg_opa(row, i % 2 ? 10 : 0, 0);      /* faint zebra */
+    lv_obj_set_style_bg_opa(row, 40, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(row, 8, 0);
+    lv_obj_set_style_border_width(row, 0, 0);
+    lv_obj_set_style_pad_all(row, 0, 0);
+    lv_obj_set_pos(row, 0, i * FM_ROW_H);
+
+    if (e->is_dir) {
+        lv_obj_t *ic = lv_label_create(row);
+        lv_obj_set_style_text_font(ic, &COS_FONT_ICON, 0);
+        lv_obj_set_style_text_color(ic, lv_color_hex(_UI_ACCENT), 0);
+        lv_label_set_text(ic, RI_FOLDER_3_LINE);
+        lv_obj_align(ic, LV_ALIGN_LEFT_MID, 6, 0);
+        lv_obj_remove_flag(ic, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_remove_flag(ic, LV_OBJ_FLAG_SCROLLABLE);
+    }
+
+    lv_obj_t *lbl = lv_label_create(row);
+    /* 文件名可能含中文:必须走带 CJK 字形的字体档,不能用 montserrat
+     * (纯 ASCII,中文会渲染成下划线)。13px 档链路:
+     * jbm_13 → han_sans_13(GB2312 一级 3755 字) → han_sans_16 → han_sans_22。 */
+    cos_label_set_font_size(lbl, COS_FONT_SIZE_MICRO);
+    lv_obj_set_style_text_color(lbl, e->is_dir ? lv_color_hex(_UI_ACCENT)
+                                               : lv_color_hex(_UI_TEXT), 0);
+    lv_obj_set_style_text_opa(lbl, LV_OPA_COVER, 0);
+    lv_obj_set_width(lbl, e->is_dir ? 128 : 156);
+    lv_obj_align(lbl, LV_ALIGN_LEFT_MID, e->is_dir ? 26 : 8, 0);
+    lv_label_set_long_mode(lbl, LV_LABEL_LONG_MODE_CLIP);
+    lv_obj_set_style_text_align(lbl, LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_text(lbl, e->name);
+    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(lbl, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 右侧箭头 = 唯一的打开入口。
+     * 整行可点会让"滚动列表"和"打开图片"变成同一个手势,极易误触;
+     * 30x32 的右缘热区意图明确,其余区域留给拖动滚动。 */
+    lv_obj_t *open = lv_button_create(row);
+    lv_obj_remove_style_all(open);
+    lv_obj_set_size(open, 30, FM_ROW_H);
+    lv_obj_align(open, LV_ALIGN_RIGHT_MID, -2, 0);
+    lv_obj_clear_flag(open, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_set_style_bg_opa(open, 0, 0);
+    lv_obj_set_style_bg_color(open, lv_color_hex(_UI_TEXT), 0);
+    lv_obj_set_style_bg_opa(open, 45, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(open, 8, 0);
+    lv_obj_add_event_cb(open, _fm_row_cb, LV_EVENT_CLICKED,
+                        (void *)(intptr_t)i);
+
+    lv_obj_t *arr = lv_label_create(open);
+    lv_obj_set_style_text_font(arr, &COS_FONT_ICON, 0);
+    lv_obj_set_style_text_color(arr,
+        lv_color_hex(e->is_dir ? _UI_ACCENT : _UI_DIM), 0);
+    lv_label_set_text(arr, e->is_dir ? RI_ARROW_RIGHT_S_LINE
+                                     : RI_IMAGE_LINE);
+    lv_obj_center(arr);
+    lv_obj_remove_flag(arr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(arr, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 行本身不可点:拖动才能正常落到列表上滚动 */
+    lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE);
+}
+
+/* 空目录提示:只在条目数为 0 时存在于 panel 上 */
+static void _fm_empty_update(void)
+{
+    if (s_fm_empty) {
+        lv_obj_delete(s_fm_empty);
+        s_fm_empty = NULL;
+    }
+    if (!s_fm_panel || s_fm_item_count > 0) return;
+
+    s_fm_empty = lv_label_create(s_fm_panel);
+    cos_label_set_font_size(s_fm_empty, COS_FONT_SIZE_MICRO);
+    lv_obj_set_style_text_color(s_fm_empty, lv_color_hex(_UI_DIM), 0);
+    lv_obj_align(s_fm_empty, LV_ALIGN_TOP_MID, 0, 100);
+    lv_label_set_text(s_fm_empty, "EMPTY FOLDER");
+    lv_obj_remove_flag(s_fm_empty, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_fm_empty, LV_OBJ_FLAG_SCROLLABLE);
+}
+
+static void _fm_rebuild(void)
+{
+    if (!s_fm_open || !s_fm_list) return;
+
+    if (!s_fm_cont) {
+        s_fm_cont = lv_obj_create(s_fm_list);
+        lv_obj_remove_style_all(s_fm_cont);
+        lv_obj_clear_flag(s_fm_cont, LV_OBJ_FLAG_SCROLLABLE);
+        lv_obj_clear_flag(s_fm_cont, LV_OBJ_FLAG_CLICKABLE);
+        lv_obj_set_pos(s_fm_cont, 0, 0);
+        lv_obj_add_event_cb(s_fm_list, _fm_list_scroll_cb, LV_EVENT_SCROLL, NULL);
+    }
+    lv_obj_set_size(s_fm_cont, 196,
+                    s_fm_item_count > 0 ? s_fm_item_count * FM_ROW_H : 1);
+    lv_obj_clean(s_fm_cont);
     s_fm_win_first = s_fm_win_last = -1;
-    if (s_fm_root) {
-        _fm_children_free(s_fm_root);
-        cos_free(s_fm_root);   /* root itself is a single malloc'd node */
-        s_fm_root = NULL;
+
+    /* 根目录没有"上一级":按钮变暗提示不可用 */
+    if (s_fm_up_lbl) {
+        lv_obj_set_style_text_color(s_fm_up_lbl,
+            lv_color_hex(strcmp(s_fm_dir, ALBUM_FM_ROOT) == 0 ? 0x3A3D45
+                                                             : _UI_TEXT), 0);
     }
 
-    if (s_fm_mask) { lv_obj_delete(s_fm_mask); s_fm_mask = NULL; }
-    s_fm_panel = NULL;
-    s_fm_list  = NULL;
-    s_fm_title = NULL;
-    s_fm_pos_btn = NULL;
-    s_fm_pos_img = NULL;
+    _fm_empty_update();
+    _fm_update_window(true);
 }
 
-/* 依次展开一个目录路径(含其父链,同步 IO 逐个展开)。目录已不存在时返回 false。 */
-static bool _fm_expand_path(const char *path)
+/* 进入某个目录(常见 OS 行为:列表回到顶部) */
+static void _fm_nav(const char *dir)
 {
-    if (!path || !path[0] || !s_fm_root) return false;
-    if (strncmp(path, ALBUM_DIR, strlen(ALBUM_DIR)) != 0) return false;
+    if (!dir || !dir[0]) return;
+    strncpy(s_fm_dir, dir, sizeof(s_fm_dir) - 1);
+    s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
 
-    _fm_node_t *cur = s_fm_root;
-    const char *p = path + strlen(ALBUM_DIR);
-    char seg[COS_FS_NAME_MAX];
-
-    while (*p) {
-        while (*p == '/') p++;
-        if (!*p) break;
-        size_t n = 0;
-        while (*p && *p != '/' && n < sizeof(seg) - 1) seg[n++] = *p++;
-        seg[n] = '\0';
-
-        if (!cur->loaded) _fm_node_load(cur);
-        cur->expanded = true;            /* 展开父目录才能继续向下找 */
-
-        _fm_node_t *match = NULL;
-        for (int i = 0; i < cur->child_count; i++) {
-            if (cur->children[i].is_dir &&
-                strcmp(cur->children[i].name, seg) == 0) {
-                match = &cur->children[i];
-                break;
-            }
-        }
-        if (!match) return false;
-        cur = match;
-    }
-    if (!cur->loaded) _fm_node_load(cur);
-    cur->expanded = true;
-    return true;
+    _fm_read_dir(s_fm_dir);
+    _fm_rebuild();
+    if (s_fm_list) lv_obj_scroll_to_y(s_fm_list, 0, LV_ANIM_OFF);
+    _fm_update_window(true);
+    _fm_set_path(s_fm_dir);
+    _history_flush();                 /* 记住 FM 浏览位置 */
 }
 
-/* FM 打开时,依次展开历史记录的文件夹;目录已消失的记录移除 */
-static void _fm_restore_expanded(void)
-{
-    if (!s_fm_root) return;
-    for (int i = 0; i < s_fm_exp_count; ) {
-        if (_fm_expand_path(s_fm_exp[i])) {
-            i++;
-        } else {
-            _fm_exp_remove(s_fm_exp[i]);   /* 目录没了,清掉记录 */
-        }
-    }
-}
-
-/* 依次展开 target 路径的父目录链,并把视口滚到该图片所在行。
- * 返回 true 表示文件行已在树中找到并完成滚动。路径不存在时返回 false。 */
-static bool _fm_reveal(const char *target)
-{
-    if (!s_fm_root || !target || !target[0]) return false;
-    if (strncmp(target, ALBUM_DIR, strlen(ALBUM_DIR)) != 0) return false;
-    if (!_is_image_ext(_base(target))) return false;
-
-    _fm_node_t *cur = s_fm_root;
-    const char *p = target + strlen(ALBUM_DIR);
-    char seg[COS_FS_NAME_MAX];
-    bool changed = false;
-
-    while (*p) {
-        while (*p == '/') p++;          /* skip slashes */
-        if (!*p) break;
-        size_t n = 0;
-        while (*p && *p != '/' && n < sizeof(seg) - 1) seg[n++] = *p++;
-        seg[n] = '\0';
-        if (!*p) break;                  /* last segment = the image file */
-
-        if (!cur->loaded) _fm_node_load(cur);
-        _fm_node_t *match = NULL;
-        for (int i = 0; i < cur->child_count; i++) {
-            if (cur->children[i].is_dir &&
-                strcmp(cur->children[i].name, seg) == 0) {
-                match = &cur->children[i];
-                break;
-            }
-        }
-        if (!match) break;               /* dir gone: keep what we expanded */
-        match->expanded = true;
-        changed = true;
-        cur = match;
-    }
-
-    /* 循环结束时 cur 停在目标图片的父目录:它可能已 expanded 但 children 尚未
-     * 加载,必须补一次加载,否则目标图片进不了扁平列表、定位会失败 */
-    if (cur->is_dir && !cur->loaded) {
-        _fm_node_load(cur);
-        changed = true;
-    }
-
-    if (changed) _fm_rebuild();
-
-    /* scroll so the image row is visible (vertically centred when possible) */
-    for (int i = 0; i < s_fm_item_count; i++) {
-        if (s_fm_items[i].node &&
-            strcmp(s_fm_items[i].node->path, target) == 0) {
-            int32_t y = i * FM_ROW_H - (158 - FM_ROW_H) / 2;
-            if (y < 0) y = 0;
-            lv_obj_scroll_to_y(s_fm_list, y, LV_ANIM_OFF);
-            _fm_update_window(true);     /* render the rows now in view */
-            return true;
-        }
-    }
-    return false;
-}
-
-/* FM 打开时自动恢复滚动位置(锚点 = 上次从 FM 打开的图片) */
-static void _fm_restore_position(void)
-{
-    _fm_reveal(s_fm_anchor);
-}
-
-/* FM 悬浮定位:把文件树滚到当前浏览的图片所在行 */
-static void _fm_pos_cb(lv_event_t *e)
+/* 头部 [↑]:回到上一级,永不越过 ALBUM_FM_ROOT */
+static void _fm_up_cb(lv_event_t *e)
 {
     (void)e;
-    if (s_count <= 0) return;            /* nothing is being viewed */
-    _fm_reveal(s_paths[s_index]);
+    if (strcmp(s_fm_dir, ALBUM_FM_ROOT) == 0) return;      /* 已在根目录 */
+    char parent[COS_FS_PATH_MAX];
+    if (!_parent_of(s_fm_dir, parent, sizeof(parent))) return;
+    size_t rl = strlen(ALBUM_FM_ROOT);
+    if (strncmp(parent, ALBUM_FM_ROOT, rl) != 0) return;   /* 不越出根 */
+    if (parent[rl] != '\0' && parent[rl] != '/') return;   /* 前缀误判保护 */
+    _fm_nav(parent);
 }
 
-/* 点行右侧箭头:文件夹展开/收起,文件直接打开(不冒泡到行,点行本身不响应) */
-static void _fm_arrow_cb(lv_event_t *e)
-{
-    _fm_node_t *node = (_fm_node_t *)lv_event_get_user_data(e);
-    if (!node) return;
-    lv_event_stop_bubbling(e);   /* 箭头热区消费点击,行不响应 */
-    if (node->is_dir) {
-        if (node->expanded) {
-            node->expanded = false;
-            _fm_children_free(node);
-            _fm_exp_remove(node->path);   /* 收起:历史中含则删,不含不处理 */
-        } else {
-            if (!node->loaded) _fm_node_load(node);
-            node->expanded = true;
-            _fm_exp_add(node->path);      /* 展开:记录到历史,只留最新 3 个 */
-        }
-        _fm_rebuild();
-    } else {
-        /* 文件:点箭头单击直接打开,记住 anchor 下次 FM 打开滚动到它 */
-        char path[COS_FS_PATH_MAX];
-        strncpy(path, node->path, sizeof(path) - 1);
-        path[sizeof(path) - 1] = '\0';
-        _write_fm_anchor(path);
-        _fm_close();
-        _open_image_path(path);
-    }
-}
-
+/* 右侧箭头:目录进入 / ".." 返回上一级 / 图片打开 */
 static void _fm_row_cb(lv_event_t *e)
 {
-    _fm_node_t *node = (_fm_node_t *)lv_event_get_user_data(e);
-    if (!node) return;
-    /* 行本身不再响应点击:文件夹点右侧箭头展开/收起,文件点右侧箭头打开 */
+    int i = (int)(intptr_t)lv_event_get_user_data(e);
+    if (i < 0 || i >= s_fm_item_count) return;
+
+    if (s_fm_items[i].is_parent) {
+        _fm_up_cb(e);                    /* 与头部 [↑] 同一套越界保护 */
+        return;
+    }
+
+    size_t dl = strlen(s_fm_dir);
+    char path[COS_FS_PATH_MAX];
+    int n = snprintf(path, sizeof(path), "%s%s%s", s_fm_dir,
+                     (dl > 0 && s_fm_dir[dl - 1] == '/') ? "" : "/",
+                     s_fm_items[i].name);
+    if (n <= 0 || (size_t)n >= sizeof(path)) return;
+
+    if (s_fm_items[i].is_dir) {
+        _fm_nav(path);
+        return;
+    }
+
+    /* 图片:记 anchor(下次开 FM 回到此目录并滚到它),关弹层后打开 */
+    _write_fm_anchor(path);
+    _fm_close();
+    _open_image_path(path);
 }
 
 static void _fm_close_cb(lv_event_t *e)
@@ -1646,7 +1525,64 @@ static void _fm_close_cb(lv_event_t *e)
     _fm_close();
 }
 
-static void _fm_open(void);
+static void _fm_pos_cb(lv_event_t *e);   /* fwd decl */
+static void _fm_open(void);              /* fwd decl */
+static void _fm_open_cb(lv_event_t *e);
+
+/* 悬浮定位:切到当前浏览图片所在文件夹,并把它滚进视口居中 */
+static void _fm_pos_cb(lv_event_t *e)
+{
+    (void)e;
+    if (s_count <= 0 || !s_paths) return;   /* nothing is being viewed */
+
+    char dirbuf[COS_FS_PATH_MAX];
+    const char *cur = s_paths[s_index];
+    const char *slash = strrchr(cur, '/');
+    if (!slash) return;
+    size_t dl = (size_t)(slash - cur);
+    if (dl == 0 || dl >= sizeof(dirbuf)) return;
+    memcpy(dirbuf, cur, dl);
+    dirbuf[dl] = '\0';
+
+    size_t rl = strlen(ALBUM_FM_ROOT);
+    if (strncmp(dirbuf, ALBUM_FM_ROOT, rl) != 0) return;
+
+    if (strcmp(dirbuf, s_fm_dir) != 0) _fm_nav(dirbuf);
+
+    const char *want = _base(cur);
+    for (int i = 0; i < s_fm_item_count; i++) {
+        if (!s_fm_items[i].is_dir && strcmp(s_fm_items[i].name, want) == 0) {
+            int32_t y = i * FM_ROW_H - (158 - FM_ROW_H) / 2;
+            if (y < 0) y = 0;
+            lv_obj_scroll_to_y(s_fm_list, y, LV_ANIM_OFF);
+            _fm_update_window(true);
+            return;
+        }
+    }
+}
+
+static void _fm_close(void)
+{
+    if (!s_fm_open) return;
+    s_fm_open = false;
+
+    _fm_marq_stop();
+    _fm_items_free();
+
+    s_fm_cont = NULL;                    /* deleted with the mask */
+    s_fm_empty = NULL;
+    s_fm_win_first = s_fm_win_last = -1;
+
+    if (s_fm_mask) { lv_obj_delete(s_fm_mask); s_fm_mask = NULL; }
+    s_fm_panel   = NULL;
+    s_fm_list    = NULL;
+    s_fm_title   = NULL;
+    s_fm_path_hack = NULL;
+    s_fm_up_btn  = NULL;
+    s_fm_up_lbl  = NULL;
+    s_fm_pos_btn = NULL;
+    s_fm_pos_img = NULL;
+}
 
 static void _fm_open_cb(lv_event_t *e)
 {
@@ -1658,7 +1594,28 @@ static void _fm_open(void)
 {
     if (s_fm_open) return;
     s_fm_open = true;
-    COS_LOG_I("Album: fm open");
+
+    /* 初始目录优先级:历史浏览目录 → 锚点图片所在目录 → 根目录 */
+    char start[COS_FS_PATH_MAX];
+    start[0] = '\0';
+    size_t rl = strlen(ALBUM_FM_ROOT);
+    if (s_fm_dir[0] && cos_storage_is_dir(s_fm_dir) &&
+        strncmp(s_fm_dir, ALBUM_FM_ROOT, rl) == 0 && s_fm_dir[rl] <= '/') {
+        strncpy(start, s_fm_dir, sizeof(start) - 1);
+    } else if (s_fm_anchor[0]) {
+        const char *slash = strrchr(s_fm_anchor, '/');
+        if (slash) {
+            size_t dl = (size_t)(slash - s_fm_anchor);
+            if (dl > 0 && dl < sizeof(start)) {
+                memcpy(start, s_fm_anchor, dl);
+                start[dl] = '\0';
+                if (!cos_storage_is_dir(start)) start[0] = '\0';
+            }
+        }
+    }
+    if (!start[0]) strncpy(start, ALBUM_FM_ROOT, sizeof(start) - 1);
+    start[sizeof(start) - 1] = '\0';
+    COS_LOG_I("Album: fm open %s", start);
 
     /* mask: full-screen solid dark backdrop + tap-to-close */
     s_fm_mask = lv_obj_create(s_root);
@@ -1671,36 +1628,71 @@ static void _fm_open(void)
     lv_obj_clear_flag(s_fm_mask, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_event_cb(s_fm_mask, _fm_close_cb, LV_EVENT_CLICKED, NULL);
 
-    /* transparent container: the file tree renders directly on the solid
-     * dark backdrop */
+    /* panel: transparent, rows render on the solid backdrop.
+     * 212x216 @ (14,12) — the whole vertical band stays inside the circle. */
     s_fm_panel = lv_obj_create(s_fm_mask);
     lv_obj_remove_style_all(s_fm_panel);
-    lv_obj_set_size(s_fm_panel, 212, 208);
-    lv_obj_set_pos(s_fm_panel, 14, 24);
+    lv_obj_set_size(s_fm_panel, 212, 216);
+    lv_obj_set_pos(s_fm_panel, 14, 12);
     lv_obj_set_style_bg_opa(s_fm_panel, LV_OPA_TRANSP, 0);
     lv_obj_set_style_radius(s_fm_panel, 0, 0);
     lv_obj_set_style_border_width(s_fm_panel, 0, 0);
     lv_obj_clear_flag(s_fm_panel, LV_OBJ_FLAG_SCROLLABLE);
-    /* panel sits above the mask; no event bubbling to mask by default */
 
-    /* header: path + close */
-    s_fm_title = lv_label_create(s_fm_panel);
+    /* --- header row : [↑]  |  path (marquee)  |  [X] --- */
+    s_fm_up_btn = lv_button_create(s_fm_panel);
+    lv_obj_remove_style_all(s_fm_up_btn);
+    lv_obj_set_size(s_fm_up_btn, FM_BTN_SZ, FM_BTN_SZ);
+    lv_obj_set_pos(s_fm_up_btn, 4, FM_HDR_Y);
+    lv_obj_set_style_bg_color(s_fm_up_btn, lv_color_hex(_UI_TEXT), 0);
+    lv_obj_set_style_bg_opa(s_fm_up_btn, 18, 0);
+    lv_obj_set_style_bg_opa(s_fm_up_btn, 70, LV_STATE_PRESSED);
+    lv_obj_set_style_radius(s_fm_up_btn, 8, 0);
+    lv_obj_set_style_border_width(s_fm_up_btn, 0, 0);
+    lv_obj_set_style_pad_all(s_fm_up_btn, 0, 0);
+    lv_obj_add_event_cb(s_fm_up_btn, _fm_up_cb, LV_EVENT_CLICKED, NULL);
+    s_fm_up_lbl = lv_label_create(s_fm_up_btn);
+    lv_obj_set_style_text_font(s_fm_up_lbl, &COS_FONT_ICON, 0);
+    lv_obj_set_style_text_color(s_fm_up_lbl, lv_color_hex(_UI_TEXT), 0);
+    lv_label_set_text(s_fm_up_lbl, RI_ARROW_UP_S_LINE);
+    lv_obj_center(s_fm_up_lbl);
+    lv_obj_remove_flag(s_fm_up_lbl, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_remove_flag(s_fm_up_lbl, LV_OBJ_FLAG_SCROLLABLE);
+
+    /* 路径宿主:固定宽度、不裁剪子对象,内部 label 超宽时由宿主裁切,
+     * 并由定时器像素平移(经验 §4.2)。 */
+    s_fm_path_hack = lv_obj_create(s_fm_panel);
+    lv_obj_remove_style_all(s_fm_path_hack);
+    lv_obj_set_size(s_fm_path_hack, FM_PATH_W, FM_PATH_H);
+    lv_obj_set_pos(s_fm_path_hack, 4 + FM_BTN_SZ + FM_HDR_GAP, FM_HDR_Y + 3);
+    lv_obj_set_style_bg_opa(s_fm_path_hack, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_border_width(s_fm_path_hack, 0, 0);
+    lv_obj_set_style_pad_all(s_fm_path_hack, 0, 0);
+    lv_obj_clear_flag(s_fm_path_hack, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_clear_flag(s_fm_path_hack, LV_OBJ_FLAG_CLICKABLE);
+
+    s_fm_title = lv_label_create(s_fm_path_hack);
     cos_label_set_font_size(s_fm_title, COS_FONT_SIZE_MICRO);
     lv_obj_set_style_text_color(s_fm_title, lv_color_hex(_UI_DIM), 0);
-    lv_obj_set_size(s_fm_title, 140, 18);
-    lv_obj_set_pos(s_fm_title, 14, 10);
+    lv_obj_set_style_text_opa(s_fm_title, LV_OPA_COVER, 0);
+    lv_obj_set_width(s_fm_title, FM_PATH_W);
+    lv_obj_set_pos(s_fm_title, 0, 0);
     lv_label_set_long_mode(s_fm_title, LV_LABEL_LONG_MODE_CLIP);
-    lv_label_set_text(s_fm_title, ALBUM_DIR);
+    lv_obj_set_style_text_align(s_fm_title, LV_TEXT_ALIGN_LEFT, 0);
+    lv_label_set_text(s_fm_title, start);
     lv_obj_remove_flag(s_fm_title, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(s_fm_title, LV_OBJ_FLAG_SCROLLABLE);
 
     lv_obj_t *close = lv_button_create(s_fm_panel);
     lv_obj_remove_style_all(close);
-    lv_obj_set_size(close, 26, 22);
-    lv_obj_set_pos(close, 176, 8);
+    lv_obj_set_size(close, FM_BTN_SZ, FM_BTN_SZ);
+    lv_obj_set_pos(close, 212 - 4 - FM_BTN_SZ, FM_HDR_Y);
     lv_obj_set_style_bg_color(close, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(close, 18, 0);
+    lv_obj_set_style_bg_opa(close, 70, LV_STATE_PRESSED);
     lv_obj_set_style_radius(close, 8, 0);
+    lv_obj_set_style_border_width(close, 0, 0);
+    lv_obj_set_style_pad_all(close, 0, 0);
     lv_obj_add_event_cb(close, _fm_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *cl = lv_label_create(close);
     lv_obj_set_style_text_font(cl, &COS_FONT_ICON, 0);
@@ -1710,11 +1702,11 @@ static void _fm_open(void)
     lv_obj_remove_flag(cl, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(cl, LV_OBJ_FLAG_SCROLLABLE);
 
-    /* list (4 rows of FM_ROW_H visible) */
+    /* --- list: 200x158 @ (6,40) → 4 rows of 32px, 5th partially --- */
     s_fm_list = lv_obj_create(s_fm_panel);
     lv_obj_remove_style_all(s_fm_list);
     lv_obj_set_size(s_fm_list, 200, 158);
-    lv_obj_set_pos(s_fm_list, 6, 30);
+    lv_obj_set_pos(s_fm_list, 6, 40);
     lv_obj_set_style_radius(s_fm_list, 10, 0);
     lv_obj_set_style_pad_all(s_fm_list, 0, 0);
     lv_obj_set_style_border_width(s_fm_list, 0, 0);
@@ -1727,13 +1719,14 @@ static void _fm_open(void)
     lv_obj_set_style_radius(s_fm_list, 4, LV_PART_SCROLLBAR);
     lv_obj_set_style_pad_bottom(s_fm_list, 36, 0);   /* room for the FAB */
 
-    /* floating locate button (bottom of the tree): scroll the tree to the
-     * currently viewed image.  Replaces the old floating star here -- starring
-     * lives on the Stars panel's own floating button. */
+    s_fm_cont = NULL;
+    s_fm_win_first = s_fm_win_last = -1;
+
+    /* floating locate button (bottom): jump to the folder of the shown image */
     s_fm_pos_btn = lv_button_create(s_fm_panel);
     lv_obj_remove_style_all(s_fm_pos_btn);
     lv_obj_set_size(s_fm_pos_btn, 40, 30);
-    lv_obj_set_pos(s_fm_pos_btn, 86, 164);
+    lv_obj_set_pos(s_fm_pos_btn, 86, 172);
     lv_obj_set_style_bg_color(s_fm_pos_btn, lv_color_hex(_UI_CAPSULE), 0);
     lv_obj_set_style_bg_opa(s_fm_pos_btn, LV_OPA_COVER, 0);
     lv_obj_set_style_radius(s_fm_pos_btn, 15, 0);
@@ -1747,27 +1740,35 @@ static void _fm_open(void)
     lv_obj_set_style_img_recolor_opa(s_fm_pos_img, LV_OPA_COVER, 0);
     lv_obj_set_style_img_recolor(s_fm_pos_img, lv_color_hex(_UI_TEXT), 0);
 
-    /* root node */
-    s_fm_root = (_fm_node_t *)cos_malloc_zeroed(sizeof(_fm_node_t));
-    if (s_fm_root) {
-        strncpy(s_fm_root->name, "album", sizeof(s_fm_root->name) - 1);
-        strncpy(s_fm_root->path, ALBUM_DIR, sizeof(s_fm_root->path) - 1);
-        s_fm_root->is_dir = true;
-        s_fm_root->expanded = true;    /* show root level immediately */
-        _fm_node_load(s_fm_root);      /* load root lazily now */
-    } else {
-        COS_LOG_E("Album: root alloc FAIL size=%u", (unsigned)sizeof(_fm_node_t));
+    /* 读目录 + 渲染(路径/空提示/上一级按钮状态都在 _fm_nav 里统一设置) */
+    _fm_nav(start);
+
+    /* anchor 图片就在当前目录:滚到它并居中 */
+    if (s_fm_anchor[0]) {
+        const char *slash = strrchr(s_fm_anchor, '/');
+        if (slash) {
+            char adir[COS_FS_PATH_MAX];
+            size_t dl = (size_t)(slash - s_fm_anchor);
+            if (dl > 0 && dl < sizeof(adir)) {
+                memcpy(adir, s_fm_anchor, dl);
+                adir[dl] = '\0';
+                if (strcmp(adir, s_fm_dir) == 0) {
+                    const char *want = _base(s_fm_anchor);
+                    for (int i = 0; i < s_fm_item_count; i++) {
+                        if (!s_fm_items[i].is_dir &&
+                            strcmp(s_fm_items[i].name, want) == 0) {
+                            int32_t y = i * FM_ROW_H - (158 - FM_ROW_H) / 2;
+                            if (y < 0) y = 0;
+                            lv_obj_scroll_to_y(s_fm_list, y, LV_ANIM_OFF);
+                            _fm_update_window(true);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
     }
-
-    /* 依次展开上次展开过的文件夹(最多 3 个,记录在历史文件) */
-    _fm_restore_expanded();
-
-    _fm_rebuild();
-
-    /* restore scroll position from the last FM browse (best effort) */
-    _fm_restore_position();
 }
-
 /* ------------------------------------------------------------------ */
 /* Stars (favorites) overlay                                          */
 /* ------------------------------------------------------------------ */
@@ -2420,24 +2421,30 @@ static void _build_ui(cos_activity_t *act)
                            _next_cb, RI_ARROW_RIGHT_S_LINE);
 
     /* bottom action capsule: delete + file manager + stars, side by side,
-     * centred above the bottom edge (buttons match the capsule, icon only). */
+     * centred above the bottom edge (buttons match the capsule, icon only).
+     *
+     * Sized 132x40 @ y180 to match the Video app. The old 156x56 pill was
+     * placed 12 px from the bottom, which puts its lower corners OUTSIDE the
+     * 240 px circle: (42,228) and (198,228) are clipped away by the round
+     * mask. 132x40 sits fully inside the circle and keeps the same three-icon
+     * layout, just tighter. */
     s_capsule = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_capsule);
-    lv_obj_set_size(s_capsule, 156, 56);
+    lv_obj_set_size(s_capsule, 132, 40);
     lv_obj_set_style_bg_color(s_capsule, lv_color_hex(_UI_CAPSULE), 0);
     lv_obj_set_style_bg_opa(s_capsule, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_capsule, 28, 0);   /* pill shape */
+    lv_obj_set_style_radius(s_capsule, 20, 0);   /* pill shape = h/2 */
     lv_obj_set_style_border_width(s_capsule, 0, 0);
-    lv_obj_align(s_capsule, LV_ALIGN_BOTTOM_MID, 0, -12);
+    lv_obj_set_pos(s_capsule, (240 - 132) / 2, 240 - 20 - 40);  /* y = 180 */
 
-    s_trash_btn = _make_img_btn(s_capsule, 44, 40, _UI_CAPSULE,
-                                LV_ALIGN_LEFT_MID, 8, 0,
+    s_trash_btn = _make_img_btn(s_capsule, 38, 32, _UI_CAPSULE,
+                                LV_ALIGN_LEFT_MID, 6, 0,
                                 _trash_cb, &cos_icon_delete);
-    s_fm_btn = _make_img_btn(s_capsule, 44, 40, _UI_CAPSULE,
+    s_fm_btn = _make_img_btn(s_capsule, 38, 32, _UI_CAPSULE,
                              LV_ALIGN_CENTER, 0, 0,
                              _fm_open_cb, &cos_icon_fm);
-    s_star_btn = _make_img_btn(s_capsule, 44, 40, _UI_CAPSULE,
-                               LV_ALIGN_RIGHT_MID, -8, 0,
+    s_star_btn = _make_img_btn(s_capsule, 38, 32, _UI_CAPSULE,
+                               LV_ALIGN_RIGHT_MID, -6, 0,
                                _star_btn_cb, &cos_icon_star);
 
     /* counter */
@@ -2504,6 +2511,106 @@ static void _tidy_yield(void)
 #else
     (void)0;
 #endif
+}
+
+/* 图片被移动后,历史(最后浏览/锚点/FM 目录)和星标里存的绝对路径都会失效。
+ * 不重写的话:下次进 App 恢复失败、星标点不开。 */
+static void _tidy_fix_recorded_path(const char *old_path, const char *new_path)
+{
+    if (!old_path || !new_path) return;
+    bool hist_changed = false;
+
+    if (s_hist_img[0] && strcmp(s_hist_img, old_path) == 0) {
+        strncpy(s_hist_img, new_path, sizeof(s_hist_img) - 1);
+        s_hist_img[sizeof(s_hist_img) - 1] = '\0';
+        hist_changed = true;
+    }
+    if (s_fm_anchor[0] && strcmp(s_fm_anchor, old_path) == 0) {
+        strncpy(s_fm_anchor, new_path, sizeof(s_fm_anchor) - 1);
+        s_fm_anchor[sizeof(s_fm_anchor) - 1] = '\0';
+        hist_changed = true;
+    }
+    if (hist_changed) _history_flush();
+
+    if (!cos_storage_is_file(ALBUM_STARS_FILE)) return;
+    char *buf = cos_storage_read_file(ALBUM_STARS_FILE);
+    if (!buf) return;
+    if (!strstr(buf, old_path)) { cos_free(buf); return; }
+
+    size_t olen = strlen(old_path), nlen = strlen(new_path);
+    size_t cap = strlen(buf) + 1;
+    char *out = (char *)cos_malloc(cap);
+    if (!out) { cos_free(buf); return; }
+
+    size_t n = 0;
+    for (char *p = buf; *p; ) {
+        char *nl = strchr(p, '\n');
+        size_t len = nl ? (size_t)(nl - p) : strlen(p);
+        while (len > 0 && (p[len - 1] == '\r' || p[len - 1] == ' ')) len--;
+
+        if (len == olen && strncmp(p, old_path, olen) == 0) {
+            if (n + nlen + 1 >= cap) break;
+            memcpy(out + n, new_path, nlen);
+            n += nlen;
+        } else {
+            if (n + len + 1 >= cap) break;
+            memcpy(out + n, p, len);
+            n += len;
+        }
+        out[n++] = '\n';
+        if (!nl) break;
+        p = nl + 1;
+    }
+    out[n] = '\0';
+    cos_storage_write_file(ALBUM_STARS_FILE, out, n);
+    cos_free(out);
+    cos_free(buf);
+}
+
+/* 移动一张图片的附属预编码资源:.thumb/<base>.bin 与 .tiles/<base>/。
+ *
+ * 这些资源必须和图片待在同一个目录:设备查找是严格的同目录
+ * ("./ .thumb/<base>.bin")。拆目录时如果只搬图片,附属文件就留在原目录,
+ * 拆分后每个子目录里的图都会放大/浏览失败 —— 这正是之前结构被破坏的原因。
+ *
+ * 附属文件以 '.' 开头,会被 _tidy_list 当隐藏项跳过,所以必须在这里显式处理。
+ * 找不到就静默跳过:没预编码过的图片本来就没有这些文件。 */
+static void _tidy_move_assets(const char *src_dir, const char *dst_dir,
+                              const char *fname)
+{
+    char base[COS_FS_NAME_MAX];
+    size_t bl = strlen(fname);
+    if (bl >= sizeof(base)) return;
+    memcpy(base, fname, bl + 1);
+    char *dot = strrchr(base, '.');
+    if (dot && dot != base) *dot = '\0';
+
+    char src[COS_FS_PATH_MAX];
+    char sub[COS_FS_NAME_MAX + 8];
+
+    /* .thumb/<base>.bin -> <dst>/.thumb/<base>.bin */
+    snprintf(sub, sizeof(sub), ".thumb/%s.bin", base);
+    _tidy_join(src, sizeof(src), src_dir, sub);
+    if (cos_storage_is_file(src)) {
+        char ddir[COS_FS_PATH_MAX];
+        _tidy_join(ddir, sizeof(ddir), dst_dir, ".thumb");
+        cos_storage_mkdir_recursive(ddir);
+        char dfile[COS_FS_PATH_MAX];
+        snprintf(dfile, sizeof(dfile), "%s/%s.bin", ddir, base);
+        (void)cos_storage_file_move(src, dfile);
+    }
+
+    /* .tiles/<base>/ -> <dst>/.tiles/<base>/ (整个目录搬) */
+    snprintf(sub, sizeof(sub), ".tiles/%s", base);
+    _tidy_join(src, sizeof(src), src_dir, sub);
+    if (cos_storage_is_dir(src)) {
+        char ddir[COS_FS_PATH_MAX];
+        _tidy_join(ddir, sizeof(ddir), dst_dir, ".tiles");
+        cos_storage_mkdir_recursive(ddir);
+        char dsub[COS_FS_PATH_MAX];
+        snprintf(dsub, sizeof(dsub), "%s/%s", ddir, base);
+        (void)cos_storage_file_move(src, dsub);
+    }
 }
 
 static _tidy_name_t *_tidy_grow(_tidy_name_t *arr, int *cap, int need)
@@ -2599,7 +2706,12 @@ static bool _tidy_dir(const char *dir, const char *base)
                 char src[COS_FS_PATH_MAX], dst[COS_FS_PATH_MAX];
                 _tidy_join(src, sizeof(src), dir, files[i].name);
                 _tidy_join(dst, sizeof(dst), subdir, files[i].name);
-                cos_storage_file_move(src, dst);
+                if (cos_storage_file_move(src, dst) == COS_OK) {
+                    /* 附属预编码资源跟着图片走,否则子目录里的图无法放大/浏览 */
+                    _tidy_move_assets(dir, subdir, files[i].name);
+                    /* 历史/星标里存的是绝对路径,移动后必须跟着改 */
+                    _tidy_fix_recorded_path(src, dst);
+                }
                 if (((i - idx) & 7) == 0) _tidy_yield();
             }
             COS_LOG_I("Album: %s -> %s (%d files)", dir, sub, end - idx);
