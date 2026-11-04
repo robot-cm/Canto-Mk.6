@@ -112,6 +112,62 @@ VIEW_PX = 240                   # == ALBUM_VIEW (keep in sync)
 ZOOM_DEFAULT = 4.0              # target double-tap magnification
 ZOOM_MAX = 6.0                  # past this a pan re-reads too much tile data
 
+# Directory fan-out, mirroring the on-device tidy pass in cos_album.c:
+#   ALBUM_TIDY_THRESHOLD 100 : a folder with MORE files gets split
+#   ALBUM_TIDY_CHUNK     100 : each resulting sub-folder holds at most 100
+#   ALBUM_MAX            256 : the viewer only ever reads one folder's list
+# Splitting here means the card ships already tidy, so the device never has to
+# move anything (and never has to move .thumb/.tiles, which it used to forget).
+TIDY_THRESHOLD = 100
+TIDY_CHUNK = 100
+ALBUM_MAX = 256
+
+
+def split_large_dirs(items, chunk=TIDY_CHUNK, threshold=TIDY_THRESHOLD):
+    """Rewrite rel paths so no output folder holds more than `chunk` images.
+
+    A folder with more than `threshold` images is split into sibling folders
+    named <dir>_1, <dir>_2, ... in sorted-name order, exactly like the device
+    tidy pass. Everything else keeps its path.
+
+    Splitting at the PATH level (rather than moving files afterwards) is what
+    makes the .thumb/.tiles assets correct for free: process_one() derives them
+    from the image's own output directory, so they land beside the image
+    wherever it ends up.
+
+    Returns (new_items, split_report) where split_report lists
+    (original_dir_rel, [(new_dir_rel, count), ...]).
+    """
+    # group by containing directory, preserving sorted order
+    by_dir = {}
+    for rel, full in items:
+        d = os.path.dirname(rel)
+        by_dir.setdefault(d, []).append((rel, full))
+
+    out = []
+    report = []
+    for d in sorted(by_dir):
+        group = sorted(by_dir[d], key=lambda t: os.path.basename(t[0]).lower())
+        if len(group) <= threshold:
+            out.extend(group)
+            continue
+
+        base = os.path.basename(d) if d else "album"
+        parent = os.path.dirname(d)
+        parts = []
+        for i in range(0, len(group), chunk):
+            part_no = i // chunk + 1
+            new_dir = "%s_%d" % (base, part_no)
+            if parent:
+                new_dir = os.path.join(parent, new_dir)
+            bucket = group[i:i + chunk]
+            for rel, full in bucket:
+                out.append((os.path.join(new_dir, os.path.basename(rel)), full))
+            parts.append((new_dir, len(bucket)))
+        report.append((d or ".", parts))
+
+    return out, report
+
 
 def collect_images(root):
     """Return list of (rel_path, abs_path) for every supported image under root."""
@@ -455,6 +511,12 @@ def main():
                          "edge at --zoom x %d px (default %.1f). 3-6 is the "
                          "band that works on the %dpx panel."
                          % (FIT_BOX_PX, ZOOM_DEFAULT, VIEW_PX))
+    ap.add_argument("--max-per-dir", type=int, default=TIDY_CHUNK,
+                    help="split any output folder holding more than this many "
+                         "images into <dir>_1, <dir>_2, ... (default %d, "
+                         "matching the device tidy pass; the viewer only reads "
+                         "%d entries per folder). 0 disables splitting."
+                         % (TIDY_CHUNK, ALBUM_MAX))
     ap.add_argument("-j", "--jobs", type=int, default=0,
                     help="parallel workers (default: CPU count)")
     args = ap.parse_args()
@@ -478,6 +540,21 @@ def main():
     if not items:
         print("No supported images found under %s" % args.input)
         return 0
+
+    # Split oversized folders HERE so the card never needs the on-device tidy
+    # pass (which used to move images without their .thumb/.tiles assets).
+    if args.max_per_dir > 0:
+        items, split_report = split_large_dirs(items, chunk=args.max_per_dir,
+                                               threshold=args.max_per_dir)
+        for old_dir, parts in split_report:
+            total = sum(n for _p, n in parts)
+            print("split %s (%d files) ->" % (old_dir, total))
+            for new_dir, n in parts:
+                print("    %s  (%d)" % (new_dir, n))
+    else:
+        print("WARNING: --max-per-dir 0 disables folder splitting; the device "
+              "tidy pass will split folders >%d at first launch."
+              % TIDY_THRESHOLD)
 
     # The whole output is a self-contained "album" package: <output>/album/
     # holds the images plus album_thumbnail/album_tiles subfolders. Drop that

@@ -25,6 +25,7 @@
 #include "cos_image_resuorces.h" /* COS_IMG_ALBUM (system icon on SD) */
 #include "apps/gallery/cos_gallery.h" /* cos_gallery_enter() */
 #include "apps/album/cos_album.h"     /* cos_album_enter() */
+#include "apps/video/cos_video.h"     /* cos_video_enter() */
 #include "apps/files/cos_files.h"     /* cos_files_enter() */
 #include "ui/system/cos_round_clip.h" /* cos_round_clip() */
 #include "cos_event.h"                 /* COS_EVENT_APP_INSTALLED / UNINSTALLED */
@@ -46,6 +47,7 @@ typedef enum
 {
     LAUNCHER_APP_KIND_GALLERY,
     LAUNCHER_APP_KIND_ALBUM,
+    LAUNCHER_APP_KIND_VIDEO,
     LAUNCHER_APP_KIND_FILES,
     LAUNCHER_APP_KIND_PLUGIN
 } launcher_app_kind_t;
@@ -109,6 +111,9 @@ static void _open_app(const launcher_app_def_t *app)
             case LAUNCHER_APP_KIND_ALBUM:
                 cos_album_enter();
                 break;
+            case LAUNCHER_APP_KIND_VIDEO:
+                cos_video_enter();
+                break;
             case LAUNCHER_APP_KIND_FILES:
                 cos_files_enter();
                 break;
@@ -163,6 +168,16 @@ static void _build_app_defs(void)
         s_apps[s_app_count].mono   = 'A';
         s_apps[s_app_count].local  = true;
         s_apps[s_app_count].kind   = LAUNCHER_APP_KIND_ALBUM;
+        s_app_count++;
+    }
+    if (s_app_count < LAUNCHER_APP_MAX)
+    {
+        s_apps[s_app_count].name   = "Video";
+        s_apps[s_app_count].app_id = NULL;
+        s_apps[s_app_count].color  = 0xF2994A;
+        s_apps[s_app_count].mono   = 'V';
+        s_apps[s_app_count].local  = true;
+        s_apps[s_app_count].kind   = LAUNCHER_APP_KIND_VIDEO;
         s_app_count++;
     }
     if (s_app_count < LAUNCHER_APP_MAX)
@@ -245,6 +260,11 @@ int cos_launcher_build_home(lv_obj_t *parent, const cos_display_profile_t *p,
                  cos_storage_is_file(COS_IMG_ALBUM))
         {
             icons[i] = COS_IMG_ALBUM;   /* reuse the album.webp system icon */
+        }
+        else if (s_apps[i].kind == LAUNCHER_APP_KIND_VIDEO &&
+                 cos_storage_is_file(COS_IMG_VIDEO))
+        {
+            icons[i] = COS_IMG_VIDEO;   /* theme icon, falls back to mono 'V' */
         }
     }
 

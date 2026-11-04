@@ -69,6 +69,11 @@ endif()
 #   “完全移除该 App”:把下面 1 改成 0 后,不编译任何相关代码,产物与改动前一致。
 set(COS_PROFMONITOR_APP_ENABLE 1 CACHE STRING "Enable ProfMonitor App (1=on, 0=off)")
 
+# ── Video App:帧率预测日志 ─────────────────────────────────
+#   纯诊断:置 1 后 Video 播放器统计每帧耗时并输出"还能支持多高帧率"的日志。
+#   发布固件请保持 0(无任何额外开销)。
+set(COS_VIDEO_FPS_PROFILE 0 CACHE STRING "Video App FPS profiling log (1=on, 0=off)")
+
 idf_component_register(
     SRCS
         "main.c"
@@ -83,6 +88,7 @@ idf_component_register(
         "${COS_ROOT}/resources/images/icon/cos_icon_delete.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_fm.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_star.c"
+        "${COS_ROOT}/resources/images/icon/cos_icon_position.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_search.c"
     INCLUDE_DIRS
         "."
@@ -243,6 +249,22 @@ target_compile_definitions(${COMPONENT_LIB} PUBLIC
 if(EXISTS "${MICROLINK_COMPONENT_DIR}")
     target_compile_definitions(${COMPONENT_LIB} PUBLIC COS_HAVE_MICROLINK=1)
 endif()
+
+# Video App 帧率预测日志(诊断开关)
+if(COS_VIDEO_FPS_PROFILE)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC COS_VIDEO_FPS_PROFILE=1)
+endif()
+
+# ── Video 播放器:单文件 -O2 ────────────────────────────────
+#   全局是 CONFIG_COMPILER_OPTIMIZATION_DEBUG(-Og),保留调试体验;
+#   但 clip_get_frame() 的逐像素展开是热循环,而且本板 Flash 是 DIO/40MHz,
+#   代码走 XIP 取指,-Og 的冗长代码会明显拖慢它(实测 ~356ns/像素)。
+#   只给这两个文件开 -O2,不影响其余代码的调试性。
+set_source_files_properties(
+    "${COS_ROOT}/src/apps/video/cos_video.c"
+    "${COS_ROOT}/src/apps/video/cos_video_player.c"
+    PROPERTIES COMPILE_OPTIONS "-O2"
+)
 
 # ── USB MSC App:编译宏 + 图标资源 ─────────────────────────
 #   全仓所有新增/修改点均由 CONFIG_USB_MSC_APP_ENABLE 包裹;

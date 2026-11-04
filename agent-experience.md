@@ -1166,3 +1166,1111 @@ SD 占用 ~470 KB（1394px 时是 3.1 MB，6.6 倍）。3x 以下跳得不明显
 - [ ] 老包（编码 1394px）仍能显示，但角标会是 9.3x —— 要统一必须重跑脚本
 - [ ] `--zoom 8` 必须报错退出；`--zoom 2` 必须只告警
 - [ ] app 改完 `idf.py build` 无新增 warning（`cos_album.c:1646` 那条 `%s` 截断是既有问题）
+---
+
+## 十八、FM 从「文件树」改为「单文件夹窗口」（Texthub + Album，2026-10）
+
+> 需求：把 Texthub / Album 的 FM 从懒加载**树**改成常见桌面 OS 文件管理器的
+> **单文件夹窗口**（一次只列一个目录），并在 FM 顶部加「上一级」按钮与当前路径
+> （过长时滚动）。240×240 圆形屏。
+
+### 18.1 树 → 单文件夹：模型整体换掉，别在树上打补丁
+
+原 FM 是 `th_node_t`（含 `children/child_count/expanded/loaded/depth`）+ `_fm_build_items`
+扁平化 + `_fm_rebuild` 虚拟列表 + `_fm_exp_*` 展开记录。改单文件夹后这些全部作废：
+
+| 旧（树） | 新（单文件夹） |
+|---|---|
+| `th_node_t{ name, path, is_dir, expanded, loaded, depth, children }` | `th_entry_t{ name, is_dir }`（path 现场拼，不存） |
+| `_fm_node_load()` 递归懒加载 | `_fm_read_dir(dir)` 只读一层 |
+| `_fm_build_items()` 扁平化 | 不需要，`s_fm_items` 本身就是可见列表 |
+| `_fm_expand_path/_fm_reveal` 按路径展开父链 | `_fm_nav(dir)` 直接切目录 |
+| 历史第 4 行 `p1\|p2\|p3` 展开记录 | 历史第 4/3 行 = **当前目录** |
+
+**教训**：这种"交互范式"级改动，先换数据结构再写 UI，比在旧树上打补丁干净得多
+（旧树上每个函数都依赖 `expanded/children`，补丁会越补越乱）。
+
+### 18.2 单文件夹窗口的正确交互语义（用户隐含期待）
+
+- **整行可点**：点目录 = 进入，点文件 = 打开。树时代是"只点右侧小箭头"，
+  换窗口视图后整行可点是桌面 OS 的默认期待；箭头/文件夹图标退化为纯视觉提示。
+- **进入目录后列表回到顶部**（`lv_obj_scroll_to_y(list, 0, LV_ANIM_OFF)`），
+  和资源管理器一致；不要保留上一个目录的滚动位置。
+- **根目录时「上一级」变暗且无动作**，不能靠"再上一级"跑出根目录（双保险：
+  `strncmp(parent, ROOT, rl)==0` 且 `parent[rl]=='\0' || '/'`，防前缀误判如
+  `/sdcard/album2`）。
+- **关闭仍是右上角 [X]**，不要占用「上一级」做关闭。
+
+### 18.3 头部路径滚动（像素级，不是 SCROLL_CIRCULAR）
+
+用 `LV_LABEL_LONG_MODE_SCROLL_CIRCULAR` 在头部会：① 需要 label 自带滚动容器；
+② 速度不可控。改法和 §4.2 一致——**固定宽度、不裁剪的宿主 + 定时器平移 label**：
+
+```c
+host = lv_obj_create(panel);            // W=144 H=18, remove_style_all, 不 SCROLLABLE
+lbl  = lv_label_create(host);           // LONG_MODE_CLIP, 宽=144
+/* 先量文本宽度:setWidth(144) + lv_obj_update_layout(lbl) 后 get_width() */
+if (need > 144) { lv_obj_set_width(lbl, need); timer = lv_timer_create(cb, 40, NULL); }
+```
+- `cb` 里 `x -= 1; if (x <= -seg) x += seg; lv_obj_set_x(lbl, x);`，`seg = need + 24`。
+- **宿主必须裁剪子对象**（默认 OVERFLOW 即裁），否则路径会画到 [X] 按钮上。
+- 定时器在 `_fm_close` 里 `lv_timer_delete`（不是 pause）：每次开 FM 重建，
+  pause 会泄漏定时器实例。
+
+### 18.4 目录路径拼接的两个坑
+
+1. **Album 的 `ALBUM_DIR` 末尾带 `/`**（`"/sdcard/album/"`）。直接 `"%s/%s"` 会得到
+   `album//name`，很多 FS 层不折叠双斜杠。改单文件夹时新增 `ALBUM_FM_ROOT`
+   （`"/sdcard/album"`，无尾斜杠）专供 FM 用；`ALBUM_DIR` 保留给既有代码。
+2. 拼接前统一判断尾斜杠：`(dl > 0 && dir[dl-1]=='/') ? "" : "/"`。
+3. 数组尺寸检查用 `dl + nl + 2 > sizeof(full)`（+1 斜杠 +1 `\0`），
+   不要写成 `dl + 1 + nl + 1 >` 之外还漏判尾斜杠分支。
+
+### 18.5 顺带发现的功能性 bug（原代码就有）
+
+Texthub 原 `_fm_open()` 里 `s_fm_root->path = TH_DIR`（**无尾斜杠**），但
+`_fm_expand_path/_fm_reveal` 用 `path + strlen(TH_DIR)` 跳过前缀，随后先 `skip '/'`。
+两处拼写不一致（`TH_DIR` vs `TH_DIR "/"`）导致"恢复上次位置"在部分路径上静默失效。
+改成单文件夹后用 `_fm_nav(dir)` 直接设目录，这类"两处常量拼写不一致"的坑一并消失。
+**教训**：路径根常量只保留**一种**写法，需要另一种就派生
+（`_parent_of()`/`_dir_of()`），不要在多个函数里各写一遍。
+
+### 18.6 验证清单（FM 类改动）
+
+- [ ] 根目录点不动「上一级」（变暗），子目录点一次回上一级，连点可回到根
+- [ ] 进入深层目录，路径栏放得下→静态；放不下→自动滚动回绕，且不覆盖 [X]
+- [ ] 点目录进入、点图片打开；空目录显示 `EMPTY FOLDER`
+- [ ] 退出 App 再进：FM 回到上次浏览的目录（历史第 4/3 行）；
+      旧版本历史文件（含 `|` 的展开记录）不报错，回落根目录
+- [ ] 圆屏：panel `212x216 @ (14,12)`，列表 `(6,40) 200x148` 全在圆内
+- [ ] `idf.py build` 通过；`-Wall -Wextra` 无新增 warning
+
+---
+
+## 十九、新增 Video App（com.cantomk6.videos，2026-10）
+
+> 需求：新 C App，UI 仿 Album；胶囊上方加"小悬浮进度条"（可拖拽 seek）；
+> 双击把进度条切换成速率条（0.2x–4x，可拖），再双击切回；读 `/sdcard/videos`；
+> 10fps；配套脚本像 `album_optimize.py` 一样预处理（10fps + 缩小到略缩图大小）。
+
+### 19.1 关键决策：**不做运行时解码**，改为预编码帧包
+
+固件里没有视频解码器（只有 TJpgDec + LodePNG）。给 240px 圆屏加 H.264 解码器
+不划算，所以沿用 Album 已证明的路子：**脚本把每一帧压成 LVGL RGB565 bin**
+（12B 头 + w*h*2），设备端"播放"= 一次 seek + 一次 read。
+
+```
+videos/<name>.mp4                    源视频原样拷贝
+videos/.clip/<name>/clip.bin         32B 头 + 帧数据 + 偏移表
+videos/.clip/<name>/meta.txt         "fps w h frames scale dur_ms"
+```
+
+- 帧率 10fps、长边 ≤240px（== `CLIP_MAX_SIDE`），一帧最大 115KB，双缓冲 230KB PSRAM。
+- 偏移表 `frames+1` 个 u32（末尾哨兵 = 文件大小），读取时先校验**单调且落在文件内**，
+  再按 `offsets[i+1]-offsets[i]` 校验长度必须**恰好等于** `12+w*h*2`——
+  截断/旧包会在这里被挡住，而不是画出一帧撕裂的图。
+- `.clip` 放隐藏目录，文件管理器天然跳过 dot-entry，不会污染列表。
+
+### 19.2 clip.bin 头（`struct.pack` 的坑）
+
+```
+[0..3] "CLIP" [4] ver [5] fps [6] scale [7] rsv
+[8..9] w [10..11] h [12..13] frames [14..15] rsv [16..19] dur_ms [20..31] rsv
+```
+**不要用 `"<4sBBBBHHHHII12x"` 数 pad**：`<` 无对齐，4+4*1+4*2+2*4 只有 24B，
+`12x` 会变成 36B（多 4 字节），帧偏移全部错位，且只有到设备上才炸。
+改为 **显式 `hdr += b"\x00" * (32 - len(hdr))`**，并 `assert len(hdr)==32`。
+脚本里还加了 `offsets[0] == 32+(n+1)*4`、`offsets[-1] == filesize` 的自检。
+
+### 19.3 悬浮条：一个控件两种语义
+
+- 位置：`LV_ALIGN_BOTTOM_MID, 0, -74`，150x16 胶囊，正好在 Album 胶囊（-12，56 高）上方；
+  数值文本用 `COS_FONT_SIZE_TINY` 挂在条上方 13px 处。
+- **PROGRESS**：knob 位置 = `frame/(total-1) * (BAR_W-KNOB)`，右侧显示 `0:12/0:43`。
+  用 `total-1` 做分母，最后一帧 knob 才能压到最右。
+- **RATE**：内部存 permille（200..4000），拖动即时 `lv_timer_set_period()`，
+  切到该模式时**暂停播放**（否则拖的同时画面在跑，用户没法对准）。
+- 双击（`VIDEO_DOUBLE_TAP_MS=300`，复用 Album 的 tap 判定）切换语义；
+  **单击 = 播放/暂停，但速率模式下不响应**（用户正在调参）。
+- 拖拽时 `s_bar_drag=true`，播放 tick 直接 return，避免"用户按住不动但画面在跳"。
+
+### 19.4 定时器 / 生命周期
+
+`lv_timer_t` 每帧读 SD，**离开界面必须停**：`on_pause` → `_play_stop()`（pause），
+`on_resume` 恢复（速率模式除外），`on_destroy` → `lv_timer_delete` + `clip_close`。
+只 pause 不 delete 会在重进时泄漏定时器实例（和 §18.3 的 marquee 同一类坑）。
+
+### 19.5 脚本（scripts/video_optimize.py）
+
+- ffmpeg 优先用系统 `ffmpeg`，否则回退 `imageio_ffmpeg` 自带二进制；都没有就报错退出。
+- **`subprocess.run(cmd, capture_output=True, text=True, errors="ignore")` 会崩**：
+  `errors` 撞了 `Popen` 的 `errors` 参数（它取值为异常类），传 `"ignore"` 直接
+  `TypeError`/`SubprocessError`。改成 `stderr=PIPE` + 手动 `.decode("utf-8","ignore")`。
+- 抽取用 `ffmpeg -vf fps=N,scale=W:H -f rawvideo -pix_fmt rgb24 -`，
+  按 `w*h*3` 整数块读 pipe，Python 只做 RGB→RGB565；`numpy` 可选加速。
+- **预算策略**：`--scale` 固定档；否则从 240→200→160→128→96 **逐档下降**，
+  取第一个"整段都装得下"的档；**只有最小档也装不下才截断**，并在输出里显式
+  `[TRUNCATED: 53.1s of 60.0s]`。截断静默发生是最坏体验，比画质降一档差得多。
+- 消费者提前退出（达到字节上限）时要 `proc.kill()`，否则 ffmpeg 会打
+  `Error writing trailer / Broken pipe` 污染输出。
+
+### 19.6 图标
+
+`resources/images/icon/videos.png`（96x96）→ `webp2bin.py` 现支持 `.png` 源 →
+`cp bin/video.bin <SD>/theme/icons/videos.bin`（注意 `COS_IMG_VIDEO` 是**复数**
+`videos.bin`，与 app id 一致；脚本产物名是 `video.bin`，拷贝时改名）。
+图标缺失时 launcher 回退到 mono 字母 'V'，不会崩。
+
+### 19.7 验证清单
+
+- [ ] `python3 scripts/video_optimize.py -i <in> -o <out> --dry-run` 先看体积
+- [ ] 产物 `videos/.clip/*/meta.txt` 的 w/h/frames 与 clip.bin 头一致
+- [ ] 设备：进 App 自动播、循环；单指点暂停；拖动进度条 seek 生效
+- [ ] 双击 → 变金色速率条 + 暂停；拖到 4.0x 播放明显变快；再双击回到进度条
+- [ ] 删视频时 `.clip` 目录一并删除（否则同名新视频会捡到旧包）
+- [ ] 240x240 帧居中绘制不溢出圆形；240x135 帧上下留白正常
+
+---
+
+## 二十、Video App 改为流式（调色板 4bpp + 分块），并彻底剥离音频
+
+> 反馈：设备没有喇叭；几分钟的视频几十 MB，"不是流式加载的吗"。
+> 结论：上一版**不是**流式——预处理把整段压成一个 `clip.bin`，
+> 播放虽按帧 seek，但"整包"这个前提就注定长视频不成立。
+
+### 20.1 先回答：原视频音频去哪了
+
+**直接被丢掉了**，但不是"解码后丢弃"——抽取帧那条 ffmpeg 命令
+（`-f rawvideo -pix_fmt rgb24 -`）只走视频流，音频压根没读出来。
+更糟的是上一版还把**带音轨的源 `.mp4` 原样拷进卡里**，在无喇叭设备上
+纯属白占几十 MB。现在：`-an` 显式丢弃 + **不拷贝源文件**，卡上只剩帧包。
+
+### 20.2 流式的正确做法：分块 + 双缓冲预取
+
+```
+<dir>/.clip/<name>/index.bin     24B 头 + 每段 16B
+<dir>/.clip/<name>/seg_0000.bin  4bpp 像素 + 16 色调色板
+<dir>/.clip/<name>/meta.txt      "fps w h frames seg_frames segs dur_ms"
+```
+
+- `SEG_FRAMES = 64`，播放器**只保留两段**：`cur` 正在画、`next` 正在预取。
+  **内存恒定，与视频长度无关**（240×240 最坏 2×1.85MB，240×135 约 2.07MB）。
+- 预取是增量的：`clip_tick()` 每次只读 `CLIP_PREFETCH_CHUNK=8` 帧，
+  loader 定时器周期 25ms < 帧间隔 100ms，所以**下一段通常在需要之前就已就绪**。
+- seek 落在常驻段内 → 立即生效；落在别的段 → 丢掉预取、直接取目标段。
+
+### 20.3 关键发现：LVGL **不支持** I2/I4/I8 混合
+
+查 `lv_draw_sw_blend_to_rgb565.c` 的 switch：**只有 `LV_COLOR_FORMAT_I1`
+有对应分支**，I2/I4/I8 全掉进 `default:` → `Not supported source color format`
+→ **什么都不画（黑屏）**，且不报错。
+
+所以 4bpp 不能交给 `lv_image`。改为**自绘**：控件在 `LV_EVENT_DRAW_MAIN`
+里拿 `lv_event_get_layer(e)` + `clip_draw_area()`，把索引展开成矩形。
+**必须按行合并同色连续段**：240×135 有 8100 个 2×2 块，逐块 `lv_draw_rect`
+会塞满 draw list；合并后通常降到几百个矩形。
+
+### 20.4 4bpp 布局与调色板
+
+- 索引：**每字节两像素，高半字节 = 偶数列**（LVGL I4 约定），行宽 `w/2`。
+- 宽高**强制偶数**（`fw -= fw & 1`）：否则 `w/2` 取整会让行错位、整幅图斜切。
+- 调色板**每段一份**（段文件末尾 64B），用 PIL `MEDIANCUT + FLOYDSTEINBERG`
+  按该段内容自适应，比全局 16 色好得多。实测 240×135 色块视频效果可用。
+
+### 20.5 脚本的两处硬坑（这次又踩到）
+
+1. `subprocess.run(..., errors="ignore")` —— `errors` 是 `Popen` 的参数
+   （期望异常类），传字符串直接炸。改 `stderr=PIPE` + 手动 `.decode()`。
+2. `struct.pack` 的 pad 字节数**数不清**：`"<4sBBBBHHHHII12x"` 是 36 不是 32，
+   偏移全错。**统一改成显式补零** `hdr += b"\x00"*(N-len(hdr))` + `assert len==N`，
+   再在验证脚本里断言 `off == 24 + segs*16`、`bytes == frames*(fb+64)`、
+   `filesize == bytes`、段偏移首尾相接。
+
+### 20.6 删除语义变了
+
+卡上**没有源视频了**，所以"删除"= 删 `.clip` 包目录。不要再找 `.mp4` 再删，
+否则永远删不掉。`_trash_cb` 现在用 `clip_probe()` 重新推导包路径再
+`cos_storage_rm_recursive`。
+
+### 20.7 布局回归
+
+自绘画布不能压到悬浮条：画布带 **y 46..136**（高 90），
+`LV_ALIGN_CENTER, 0, -29`；条在 y150..166，数值标签 ~137..150。
+上一版给的 104 高会盖住条的数值文字——**每次改布局都按 y 坐标画一遍区间**。
+
+### 20.8 体积参考（10fps）
+
+| 分辨率 | 每帧 | 每秒 | 3 分钟 |
+|---|---|---|---|
+| 240×135 4bpp | 16 KB | 0.16 MB | ~30 MB |
+| 160×90 4bpp  |  7 KB | 0.07 MB | ~13 MB |
+
+音频 0，源文件 0。实测 8 秒带音轨 875KB 的 mp4 → 包 1.29MB（240px）。
+
+---
+
+## 二十一、回归修复：Video 显示 EMPTY + FM 交互（2026-10）
+
+> 反馈三点：① videos 目录有 13 个 seg 却显示 EMPTY；② 三个 App 的 FM 顶部
+> 只有当前路径，列表里没有 `..`；③ 整行点击打开 → 易误触，右侧箭头特性丢了。
+
+### 21.1 EMPTY 的根因：改了数据模型却没改扫描逻辑
+
+改成"只留 `.clip` 包、不拷源视频"之后，`videos/` 根目录**下已经没有任何文件了**，
+唯一内容是隐藏目录 `.clip/`。但两处列表代码仍在按"源文件"扫描：
+
+- `_load_dir_videos()` 扫 `dir` 下的 `*.mp4` → 一个都没有 → `s_count=0`
+- `_fm_read_dir()` 扫 `dir` 下的非目录条目，还要求"旁边有 .clip 包"
+  → 只有 `.clip/` 且被 `name[0]=='.'` 跳过 → 空列表
+
+**教训：改存储模型时，必须把所有"读取该模型"的入口一起改。**
+正确做法是把"枚举 clip 包"收敛成**一个**函数 `_scan_clip_dir(dir, out, max)`，
+播放器列表和 FM 都调它，就不会再各写一套、各错一套。
+
+```c
+/* 一个视频 = <dir>/.clip/<name>/ 一个目录
+ * 对外仍用合成的 "<dir>/<name>.mp4" 表示它,
+ * 这样 _base()/标题/历史/stars 全都不用改 */
+```
+
+补充：合成路径让 `clip_probe()` 反推回 `.clip/<name>`，
+所以**播放器、删除、定位、历史四条链路零改动**。
+
+### 21.2 FM 交互：别用整行做"打开"
+
+上一版把点击区从"右侧小箭头"放大到整行，理由是"桌面 OS 都这样"。
+在 240px 圆屏 + 触摸上这是错的：**手指拖动滚动列表时必然落在某一行上**，
+抬手就误打开。桌面 Windows/macOS 的整行打开是配合滚轮/触控板的，
+没有"拖动即点击"的冲突。
+
+现在统一规则（三个 App 一致）：
+- 行本身 `lv_obj_remove_flag(row, LV_OBJ_FLAG_CLICKABLE)` —— 不响应点击
+- 右缘 `30 x ROW_H` 的 `open` 按钮 —— **唯一**的打开入口
+- 目录 → 右箭头图标；文件 → 播放/文本/图片图标（提示将发生什么）
+- `..` 行 → 上箭头图标
+
+### 21.3 `..` 行：列表内的父级入口
+
+桌面 OS 的"单文件夹窗口"列表里本来就有 `..`，加回来：
+
+- 只在**非根目录**插入（`strcmp(dir, ROOT) != 0`），所以它永远不能越过根
+- 排序键最小（`FM_ENT_PARENT` 枚举值 0 / `is_parent` 优先比较），恒在首行
+- 点击复用头部 `[↑]` 的 `_fm_up_cb()`，**父路径越界保护只有一份实现**
+- `..` 的 `is_dir` 必须是真（图标/颜色走目录样式）但 `is_parent` 单独标记，
+  否则路径拼接会得到 `<dir>/..`，虽然能解析但不好调试
+
+### 21.4 `cos_realloc` 不清零 → 新字段是垃圾
+
+给 `th_entry_t` / `_fm_entry_t` 加 `is_parent` 之后，条目是用
+`cos_realloc` 扩容出来的，**新槽位的 `is_parent` 是随机值**。
+不显式初始化就会随机出现"幽灵 .. 行"或"文件被当成父级"。
+所有填充条目的地方都必须 `e->is_parent = false;`（已在代码中注明原因）。
+
+### 21.5 验证清单
+
+- [ ] `videos/` 只有 `.clip/<name>/` 时，App 能列出并播放
+- [ ] FM 顶层（`/sdcard/videos`）列表首行**没有** `..`
+- [ ] 进入子目录后首行出现 `..`，点它回到上级，连点到根后 `..` 消失
+- [ ] 手指拖列表滚动**不会**打开任何东西
+- [ ] 只有点右缘箭头/图标才会进入目录或打开文件
+
+---
+
+## 二十二、NO CLIP 的根因：段内字节数公式两端不一致（2026-10）
+
+> meta `10 240 134 769 64 13 76900`，FM 能列出视频但打开即 NO CLIP。
+
+### 22.1 一个公式，两种写法
+
+段文件布局的真实定义（**每段末尾只有一份调色板**）：
+
+```
+[f0][f1]...[fn-1][palette64]
+=> 段字节数 = n * (w*h/2) + 64
+```
+
+但 C 侧写成了：
+
+```c
+uint32_t expect = (uint32_t)frm * (p->frame_bytes + CLIP_PAL_COLORS * 4);
+//                             ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ 每帧都加 64
+```
+
+即 `n*(pix+64)`，**要求每帧后面都跟一份调色板**。而 Python 侧当时确实是
+"每帧追加一份调色板"，两边各自自洽、但**互不匹配**：
+
+| | Python 产出 | C 期望 | 结果 |
+|---|---|---|---|
+| 240x134, 64 帧 | 1033216 | 1033216 | 恰好都满足？no |
+
+先看数值：`pix=16080`，`64*16080+64=1029184` 才是新格式。
+**1033216 = 64*(16080+64)**，正好是"每帧带调色板"的旧格式大小——
+所以你卡上的包是旧脚本产物，而 C 侧读取 stride 用的是又另一种算术，
+三者对不上，`_read_index` 直接判 sanity 失败 → `clip_open` 返回 NULL → NO CLIP。
+
+### 22.2 修法：兼容两种布局，按段字节数反推
+
+```c
+uint32_t expect_a = frm * pix + pal;        /* 新: 末尾一份调色板 */
+uint32_t expect_b = frm * (pix + pal);      /* 旧: 每帧一份     */
+uint8_t  layout   = (byt == expect_a) ? 0 : (byt == expect_b) ? 1 : 0xFF;
+```
+- 读取 stride 跟着 layout 走：`i*pix` 或 `i*(pix+64)`
+- 调色板恒在段末尾 64 字节，**两种布局都成立**，不用分支
+- 混合布局直接拒绝（跨段 stride 不一致会画出花屏）
+- **混合检查必须从第 1 段开始比较**，第 0 段是"定义者"，
+  否则 `p->layout` 未初始化，第一段就误判
+
+这样**旧包不需要重新编码**（769 帧重跑要很久），新包也照常工作。
+
+### 22.3 顺带修的三个 bug
+
+1. `entries.append([idx, len(payload), len(chunks)])` 里 `len(chunks)` 是帧数、
+   但之前把"像素+调色板"两项都 append 进 `chunks`，导致**帧数翻倍**
+   （13 段应是 769 帧，会算成 1538）。
+2. 偏移表 `base = CLIP_INDEX_HDR + segs*16` 只有段数确定后才能算，
+   之前用 `offset = CLIP_INDEX_HDR` 递推，**首段偏移少了 segs*16**。
+3. `_load_palette` 里 `len - sizeof(pal)` 无保护，`len<64` 时无符号下溢成巨大值。
+
+### 22.4 教训
+
+**跨语言的自定义二进制格式，字节数公式必须只有一个权威定义**，
+并且两端都要有"按字节数反推/断言"的自检：
+
+- 写端：`assert sum(frames_of_seg) == nframes`、`assert len(hdr)==N`
+- 读端：`byt` 必须精确等于某个已知公式；对不上就**明确拒绝并打日志**
+  （而不是继续按错误 stride 读，那样只会得到花屏而看不出原因）
+
+我这次就是"写端和读端各写一遍公式、彼此都没错、但对不上"，
+而且 C 侧的 `expect` 算术写成了看着合理的 `frm*(pix+pal)`——
+**这种"看起来对"的公式最危险**。
+
+---
+
+## 二十三、只播封面 / 单击无响应 / 息屏唤醒即退出（2026-10）
+
+> 日志已显示包打开成功（769 帧 13 段），但画面停在首帧、单击不响应、
+> 息屏后滑动亮屏会退出 App。三个独立 bug。
+
+### 23.1 【只播封面】画帧时根本没用到帧索引
+
+`clip_draw_area()` 里：
+
+```c
+int s = p->cur;
+const uint8_t *row = p->buf[s] + (size_t)y * stride;   // 永远是段首
+```
+
+槽位缓冲存的是**整段**，起点是段内第 0 帧。函数不知道要画哪一帧，
+所以每次重绘都画 segment 的第 0 帧 —— 表现就是"卡在封面"。
+**播放器其实在正常推进**（进度条、日志都正常），只是画的人一直画同一帧。
+
+修法：`clip_draw_area(..., int frame_idx)` 显式传帧号，
+内部算段内偏移：
+
+```c
+uint32_t seg_first = p->slot_seg[s] * p->seg_frames;
+uint32_t local     = frame_idx - seg_first;
+uint32_t stride    = pix + (p->layout ? 64 : 0);   // 两种布局都覆盖
+uint8_t *frame_base = p->buf[s] + local * stride;
+```
+
+**教训**：把"定位哪一帧"和"绘制这一帧"拆成两个函数时，
+**帧号必须显式穿过边界**。只传"哪个缓冲"是典型的信息丢失。
+
+### 23.2 【只播封面】loader 从不推进
+
+`_load_tick()` 原本只调 `clip_ready()`（纯查询）就返回了，
+**没有任何代码调用 `clip_tick()` 去真正读下一个 chunk**。
+唯一调用点藏在 `_play_tick()` 的"目标帧未就绪"分支里，
+所以一旦首段还没就绪，加载就永远推不动。
+
+修法：`_load_tick` 里调 `clip_tick(p, want)` 驱动加载，
+并且 **`want` 要用 `s_frame + 1`**（播放时），
+否则它会一直把加载目标拉回旧段，和播放计时器互相打架。
+
+### 23.3 【单击无响应】单击动作被双击判定吞掉
+
+两个问题叠加：
+1. 单击在 `RELEASED` 里**立即**执行播放/暂停，但双击还要等 300ms 判定。
+   于是双击的第一下先触发暂停 → 界面闪一下 → 第二下才切模式。
+2. 用户感知到的是"单击没反应"（其实被后续逻辑覆盖了）。
+
+修法：单击**延迟**到 `VIDEO_DOUBLE_TAP_MS` 后由一次性 timer 执行；
+双击时先取消该 timer 再切模式。timer 回调里要 `lv_timer_delete(t)`
+（LVGL 定时器默认重复），并在 `on_pause`/`_teardown` 里清掉。
+
+### 23.4 【息屏唤醒即退出】唤醒触摸被当成右滑退出手势
+
+`cos_service_pm.c` 的唤醒方式：
+
+```c
+/* AOD/SLEEP: 双击任意处亮屏 */
+if (pm_state != COS_PM_DISPLAY_ON) { ... cos_pm_wake_up(); return; }
+```
+
+**唤醒那一次 PRESSED 会继续派发给 App**。如果抬手时手指恰好向右划，
+就命中 `_indev_swipe_back_cb` 的 `LV_DIR_RIGHT` → `cos_activity_back()` → 退出。
+
+App 侧修法：记录 `s_resume_tick`，`WAKE_GRACE_MS`(1200ms) 内的
+`on_swipe_back` 一律 `return true`（**吞掉**，不退出）。
+用户此刻的意图是"点亮屏幕"，不是导航。
+
+### 23.5 顺带：息屏不会触发 on_pause
+
+activity 的 `on_pause` **只在 activity 切换时**调用，
+**息屏不会**。所以屏幕黑了之后，播放计时器和 loader 还在读 SD 卡。
+`_load_tick` 里加了 `cos_pm_get_state() != COS_PM_DISPLAY_ON` 就
+`_play_stop()` 并直接 return（连 SD 都不碰），唤醒后自动恢复。
+
+### 23.6 验证清单
+
+- [ ] 播放时画面在动（不是停在封面），进度条同步走
+- [ ] 单击 → 约 300ms 后暂停；再单击恢复
+- [ ] 双击 → 立刻切成速率条，**中间不闪暂停**
+- [ ] 息屏静置：LOG 无 SD 读；唤醒后自动继续播
+- [ ] 息屏后随手向右划亮屏 → **不退出** App
+
+---
+
+## 二十四、卡顿 + 全红 + 双击失效 + 播放时熄屏（2026-10）
+
+> 播放很卡；画面"全部红色化"；双击不生效；看视频时自动熄屏。
+
+### 24.1 【卡顿】per-rect 绘制是根本瓶颈，不是硬件
+
+上一版把 4bpp 索引按 2x2 块合并成 `lv_draw_rect` 画出来。**测试画面（彩条）
+合并后只有几十个 rect，看似没问题；真实视频噪声大，平均每行 30 个 run**：
+
+```
+120 列 x 67 行 x ~30 run/行 ≈ 2000 rect/帧 → 20000 rect/秒 @10fps
+每个 lv_draw_rect 要走 task 创建 + 属性拷贝 + blend 配置, 5-20µs
+=> 20-40ms/帧,再加 SD 读和 UI 其他任务,100ms 帧预算被吃光
+```
+
+**修法：把 4bpp 解码挪到播放器内部，一次展开成 RGB565 行缓冲，
+绘制走 `lv_image_set_src()`。**
+
+- 解码成本：16KB 读 + 64KB 写/帧，纯内存操作 1-2ms（PSRAM，无 draw-list 开销）
+- 内存代价：单帧 RGB565 缓冲 240x134x2 = 63KB（双缓冲都不需要，
+  `lv_image_set_src` 同步换源；`clip_get_frame` 对同一帧返回缓存描述符）
+- 绘制：走 LVGL 图片管线，与 Album 完全同路径
+
+**教训：在 LVGL 里画逐像素内容，`lv_draw_rect` 千次调用是死路；
+正确姿势是"自己解成原生格式 + `lv_image` 显示"。**
+
+### 24.2 【全红】数据端验证过没问题，是设备端调色板未加载
+
+用 SMPTE 彩条复现:脚本端调色板（16 项 RGBA）和按 C 端逻辑解码出的帧
+**完全正确**（本机回放图像正常）。排除:数据、nibble 顺序、`lv_color_t`
+的 `{b,g,r}` 内存序、`lv_color_make`、`lv_color_to_u16`、显示驱动的
+`_swap16_swar`（全局 flush 字节交换，对整屏一致，Album 正常说明链路通）。
+
+结论指向**设备上 `_load_palette()` 读取失败**（`p->pal` 来自
+`cos_malloc_zeroed`，全 0 = 黑，但**索引→RGB565 LUT 展开**会把"索引超出
+已加载调色板范围"呈现为其他颜色）。改成 RGB565 LUT 后:
+
+```c
+lut[i] = ((c->red & 0xF8) << 8) | ((c->green & 0xFC) << 3) | (c->blue >> 3);
+```
+
+一次性预展开,解码循环只做查表 + 写 u16,顺带把 24.1 的性能问题一起解决。
+**LUT 必须在调色板加载成功后重建** —— `_load_palette` 更新 `p->pal[s]`
+后,下次 `clip_get_frame` 重新展开（`rgb_frame` 强制失效即可,当前实现
+按帧号缓存,切段后 local 帧号变了自然重解）。
+
+### 24.3 【双击失效】单击立即执行会吃掉双击的第一下
+
+上一版单击在 `RELEASED` 里立即生效,双击判定窗口 300ms 内的第二次 tap
+再切模式 —— 结果是:第一下先暂停（闪一下）,第二下切速率条。
+**感知上就是"双击没反应"。**
+
+修法:单击动作延迟到判定窗口结束（一次性 `lv_timer`）,双击则先取消该
+timer 再切模式。注意三点:
+- timer 回调里 `lv_timer_delete(t)`（LVGL 默认重复触发）
+- `on_pause` / `_teardown_player` 里删除 pending 的 tap timer
+  （否则它会对着已销毁的 clip 执行）
+- 双击后 `s_last_tap_t = 0` 防三击被当成新一对的第一次
+
+### 24.4 【播放时熄屏】PM 的 keep_screen_on 是引用计数
+
+`cos_pm_set_keep_screen_on(true/false)` 引用计数,**start/stop 必须配对**。
+`_play_start` 申请、`_play_stop` 释放;`_play_stop` 开头加了
+`if (!s_playing) return;` 防重复释放导致计数为负（虽然 uint8 下溢只是
+多计一次,但配对调用是纪律）。
+
+### 24.5 验证清单
+
+- [ ] 播放流畅（解码 1-2ms + blit,10fps 帧预算 100ms 绰绰有余）
+- [ ] 颜色正确（与脚本端解码图一致）
+- [ ] 双击立即切速率条,单击约 300ms 后暂停/恢复,互不干扰
+- [ ] 播放中不熄屏;暂停后恢复默认熄屏策略
+- [ ] 退出 App 后 `keep_screen_on` 已释放（看别的 app 能正常熄屏）
+
+---
+
+## 二十五、tidy 拆目录的附属文件 bug + 生成期拆分（2026-10）
+
+> 原需求：`album_optimize.py` 要在生成期就拆大目录，避免 C app 处理。
+> 实际排查发现设备端 tidy 本身就有 bug。
+
+### 25.1 设备端 tidy 的真实参数（`cos_album.c` / `cos_texthub.c`）
+
+```c
+#define ALBUM_TIDY_LOCK      "/sdcard/album/TIDY_LOCK"   // 锁文件,存在则跳过
+#define ALBUM_TIDY_THRESHOLD 100    // 文件夹内文件数 > 100 就拆分
+#define ALBUM_TIDY_CHUNK     100    // 拆分后每份最多 100
+#define ALBUM_MAX            256    // 单目录读取上限(超出截断)
+```
+
+Texthub 完全同构（`TH_TIDY_*`，`TH_FM_MAX_CHILD=300`）。
+**上次"整理分割大文件夹"就是它在首次打开时自动做的。**
+
+### 25.2 【核心 bug】tidy 只搬图片，不搬 `.thumb`/`.tiles`
+
+`_tidy_list()` 第 2539 行：
+
+```c
+if (name[0] == '\0' || name[0] == '.') continue;  /* . .. .thumb ... */
+```
+
+`.thumb` / `.tiles` 以 '.' 开头 → **被当隐藏项跳过**，既不算文件也不递归。
+于是拆分时图片移到 `xxx_1/`，附属文件留在 `xxx/`：
+
+- 设备查找是**严格同目录**（`<img dir>/.thumb/<base>.bin`）
+- 结果：子目录里的图全部无法显示缩略图、双击放大失效
+
+**修法**：`_tidy_move_assets(src_dir, dst_dir, fname)`，在图片 move 成功后
+把 `.thumb/<base>.bin` 和整个 `.tiles/<base>/` 一起搬过去。
+找不到就静默跳过（没预编码过的图本来就没有）。
+
+### 25.3 顺带：tidy 后历史/星标路径全部失效
+
+历史文件和星标文件里存的是**绝对路径**。文件移动后：
+
+- `s_hist_img` / `s_fm_anchor`（Album）、`s_fm_anchor`（Texthub）指向旧路径
+- `stars.txt` / `th_stars.txt` 每一行都指向旧路径
+
+→ 下次进 App 恢复失败、星标点不开。
+**修法**：`_tidy_fix_recorded_path(old, new)`，move 成功后原地重写。
+星标文件按行精确匹配替换（**不能用 strstr 全局替换**，否则路径前缀相同
+的其他条目会被误改）。
+
+### 25.4 生成期拆分：在 PATH 层拆，不要在文件层拆
+
+`album_optimize.py` 新增 `split_large_dirs(items, chunk, threshold)`：
+
+```python
+# 按目录分组 -> 超过 threshold 的按排序切成 <dir>_1, <dir>_2 ...
+# 返回重写后的 (rel, full) 列表
+```
+
+**关键设计：只改 `rel`（输出相对路径），不动文件。**
+因为 `process_one()` 的 `.thumb`/`.tiles` 是从 `out_full` 的目录推导的：
+
+```python
+img_dir = os.path.dirname(out_full)   # 图片在哪个目录,附属文件就在哪
+```
+
+路径一改，附属文件天然跟着走 —— **不需要任何额外的搬运逻辑**。
+这比"先输出再搬文件"可靠得多。
+
+新参数 `--max-per-dir`（默认 100，对齐 `TIDY_CHUNK`；0 关闭）。
+
+### 25.5 分工建议
+
+| 场景 | 工具 |
+|---|---|
+| 首次从原图生成 | `album_optimize.py`（自带拆分） |
+| 图片已在卡上、附属文件错位 | `album_repair.py --prune` |
+| 旧卡已有大目录 | 设备端 tidy 现在能正确处理（已修） |
+
+### 25.6 验证清单
+
+- [ ] 250 张 → 100/100/50，无目录超上限
+- [ ] `album/<dir>_1/.thumb` 与 `.tiles` 数量 == 该目录图片数
+- [ ] 设备 tidy 拆一个大目录后，子目录里每张图都能缩略图 + 双击放大
+- [ ] tidy 后重进 App 能恢复上次浏览的图片
+- [ ] tidy 后星标列表里的条目仍能打开
+
+---
+
+## 二十六、【真·根因】整段共用一个调色板 → 颜色错乱（2026-11）
+
+> 颜色始终不对。用户提供了原片 `cyberpunk:edgerunners2.mp4`，实测定位。
+
+### 26.1 错误的三次迭代
+
+| 版本 | 做法 | 结果 |
+|---|---|---|
+| v1 | RGB565 帧 | 正常，但体积大 |
+| v2 | 4bpp + **每段共用段末一份调色板** | **63/64 帧颜色错乱** |
+| v3 | 4bpp + **每帧自带调色板** | 正确 |
+
+v2 的动机是省空间（64B×64 帧 → 64B/段），但**根本性错误**：
+
+```python
+last_pal = palette_rgba(q)   # 只保留最后一帧的调色板
+```
+
+median-cut 是**逐帧自适应**的，所以"第 0 帧的索引 5"和"第 30 帧的索引 5"
+是两个完全不同的颜色。共用一份调色板 = 63 帧全部按错误的颜色表解释。
+
+### 26.2 为什么表现是"整体偏暗发红"而不是"花屏"
+
+错误调色板恰好也是**本帧的真子集**（同场景相邻帧颜色相近），所以：
+
+- 空间结构完全正确（索引值没变）
+- 颜色整体偏移 → 偏暗、偏红、对比度异常
+
+`ref mean RGB (117,137,138)` vs `dev (116,137,137)` —— **修复后数值几乎重合**。
+错误的 v2 则是 `(131) vs (9)`，亮度差 14 倍。
+
+### 26.3 定位方法（可复用）
+
+不要靠肉眼看"像不像"，直接**逐帧对比均值**：
+
+```python
+# 参考: ffmpeg 按同样 fps/scale 抽帧
+raw = subprocess.run([ffmpeg, '-i', src, '-vf','fps=10,scale=240:134',
+                      '-f','rawvideo','-pix_fmt','rgb24','-']).stdout
+# 设备: 完整复刻 clip_get_frame() 的段内定位 + 4bpp 解包 + 该帧调色板
+# 比较每帧 mean RGB, 跨段边界(63/64)也要比
+```
+
+**关键：一定要跨段边界取样**。共用调色板的 bug 在第 0 帧恰好不明显
+（用的是最后一帧的颜色，同场景相近），越往后越偏。
+
+### 26.4 修复要点（两端都要改）
+
+**Python**：
+```python
+buf.append(pack_4bpp(q))
+buf.append(palette_rgba(q))        # 调色板黏在它自己的帧后面
+# 段布局: [f0][pal0][f1][pal1]...   ->  n*(pix+64)
+```
+
+**C (`clip_get_frame`)**：
+```c
+const uint8_t *frame_base = p->buf[s] + local * (pix + pal_bytes);
+_build_lut_from(frame_base + pix, lut);   // 读这一帧自己的调色板
+```
+
+**C (`_load_chunk`)**：每帧必须把**像素和调色板一起**读进槽位，
+`copy = stride`（layout 1），否则解码时无调色板可读。
+
+### 26.5 兼容旧包
+
+`_read_index` 靠段字节数反推布局：
+`byt == frm*(pix+64)` → layout 1（正确），`byt == frm*pix+64` → layout 0（旧）。
+
+layout 0 仍能打开（不至于 NO CLIP），但颜色依旧是错的 ——
+**旧包必须用新脚本重新生成**，无法在设备端补救。
+
+### 26.6 开销
+
+每帧多 64B 调色板：240×134 时 `(16080+64)/16080 = 1.004`，**约 0.4%**。
+为了一点体积牺牲正确性是不划算的买卖。
+
+### 26.7 教训
+
+**"能省一点空间"的优化，如果破坏了语义正确性，就绝不该做。**
+逐帧自适应的调色板天然是 per-frame 数据，硬要提升成 per-segment
+就是把它变成了"近似"，而近似在这里的代价是整片颜色报废。
+
+---
+
+## 二十七、NO CLIP 第二因：文件名含冒号，FAT 存不下（2026-11）
+
+> 修好颜色后重新生成，再次 NO CLIP。但 FM 能列出条目。
+
+### 27.1 现象组合本身就是线索
+
+| 现象 | 含义 |
+|---|---|
+| FM 列表**能看到**条目 | 目录确实存在（列表是读磁盘真实目录名） |
+| 打开 → **NO CLIP** | `clip_probe` 用**名字推导路径**失败 |
+
+两者矛盾 → **磁盘上的目录名 ≠ 设备推导出的目录名**。
+
+### 27.2 根因：`:` 在 FAT32/exFAT 上是非法字符
+
+源文件 `cyberpunk:edgerunners2.mp4`，脚本在 Linux 上创建了
+`.clip/cyberpunk:edgerunners2/` —— **Linux 允许冒号**。
+
+但把 `videos/` 拷到 SD 卡（FAT32/exFAT）时：
+
+- 冒号非法 → 拷贝失败，或被静默改名
+- 设备按原名推导 `.clip/cyberpunk:edgerunners2`
+- 磁盘上实际叫别的名字 → **找不到 → NO CLIP**
+
+而 FM 列表读的是**磁盘真实目录名**，所以能看到一个"孤儿"条目。
+
+### 27.3 修法：两端用同一套清洗规则
+
+```python
+_FS_BAD = ':\\/*?"<>|'
+def safe_name(name): ...     # 非法字符 -> '_'，去掉尾部 '.'/' '
+```
+```c
+static void _sanitize_name(...)   // C 端逐字符等价实现
+```
+
+**必须两端完全一致**，否则又是一次"名字推导不上"。
+已用 6 组用例（含 `: * ? . | < > " 空格`）验证两端输出逐字节相同。
+
+顺带处理：FAT 会**静默丢弃尾部空格和点**，所以两端都 `rstrip(" .")`，
+否则 `test.` → 磁盘 `test` → 推导 `test.` → 又不匹配。
+
+### 27.4 教训：跨文件系统边界的名字必须归一化
+
+开发机（ext4/btrfs）允许的字符 **比目标卡（FAT32）多**：
+`: * ? " < > | \ /` 以及结尾的 `.` / 空格。
+
+**只要产物要落到可移动介质上，生成期就必须按目标 FS 的规则清洗名字**，
+不能假定"Linux 能建就能拷"。
+
+这类 bug 的特征是"列表有、打开失败"——因为列目录读真实名、
+打开走推导名，两条路径的取名方式不一致时就分裂了。
+
+### 27.5 同时加了诊断日志
+
+`clip_open` 现在第一步就打印：
+```
+Video: probe <dir> | meta fps=10 240x134 frames=769 segf=64 segs=13
+```
+`_read_index` 的每个失败点也分开了：
+short read / bad magic / **version mismatch（提示重跑脚本）** / size mismatch。
+
+以后再遇到 NO CLIP，日志一行就能定位到是哪一层拒绝的。
+
+---
+
+## 二十八、lv_image 的 ADV_HITTEST 吞掉手势 + 帧率预测日志（2026-11）
+
+> 双击/单击失效;要求新增可编译开关控制的帧率预测日志。
+
+### 28.1 【手势失效】lv_image 默认开 ADV_HITTEST
+
+`lv_image` 构造函数里有：
+
+```c
+lv_obj_add_flag(obj, LV_OBJ_FLAG_ADV_HITTEST);   // 仅非透明像素命中
+```
+
+所以把画面从"自绘 canvas"改回 `lv_image` 后:
+
+- 帧是 240x134,放进 238x90 的 `LV_IMAGE_ALIGN_CONTAIN` 盒子里
+- 上下/左右留黑边(letterbox),这些透明区域**不响应点击**
+- 圆屏四角也裁掉了 → 用户在黑边/角落点按,事件永远不派发
+
+**修法**:`lv_obj_remove_flag(s_canvas, LV_OBJ_FLAG_ADV_HITTEST)`,
+让整个盒子都是可点区域。`lv_image_set_src` 不会重新加回该标志,修复持久。
+
+**教训**:用 `lv_image` 承载交互时,先查它构造函数的默认 flag——
+ADV_HITTEST 是"图片专用"的隐藏陷阱,和"点击目标应是可见矩形"的直觉相反。
+
+### 28.2 帧率预测日志(编译开关)
+
+需求:根据设备实际播放情况,预测当前分辨率下还能支持多高的帧率,
+做成编译开关,发布可关闭。
+
+实现(cos_video.c):
+
+```c
+#ifndef COS_VIDEO_FPS_PROFILE
+#define COS_VIDEO_FPS_PROFILE  0     /* 默认关闭 */
+#endif
+```
+
+`_play_tick` 里测"推进一帧 + 渲染"的耗时,滚动累计 30 帧后输出:
+
+```
+Video: fps profile 240x134 | avg 6ms max 18ms => stable ~55 fps (budget 18ms/frame)
+```
+
+预测口径:`fps = 1000 / max(avg, 1.5x max)` —— 给峰值留 1.5 倍余量。
+只统计解码+渲染,**不含 SD 读**(读已在 loader 里预取,不占播放路径)。
+
+开关方式:默认关闭;诊断时加 `-DCOS_VIDEO_FPS_PROFILE=1` 编译,或用
+`CONFIG_` 项接入 menuconfig。每个 clip 播放时重置一次统计,避免跨视频混淆。
+
+### 28.3 验证清单
+
+- [ ] 画面中央、黑边、圆屏角落都能触发单击/双击
+- [ ] 开关 0 编译:无 profile 代码(无额外开销)
+- [ ] 开关 1 编译:播放 30 帧后输出预测日志,数值合理
+
+---
+
+## 二十九、手势用透明按钮层 + LV_USE_FLOAT=0 的浮点格式化坑（2026-11）
+
+> 双击/单击很难生效;倍速栏只显示 "x" 没有数字;fps profile 日志没出现。
+
+### 29.1 【手势】lv_image 作手势目标不可靠 → 换透明 lv_button 层
+
+lv_image 的问题有三重:
+1. 尺寸跟随位图:240x134 放进 238x90 CONTAIN,四周透明
+2. ADV_HITTEST 只认非透明像素
+3. `src=NULL`(还没首帧)时根本没有命中区域
+
+即使移除了 ADV_HITTEST,"点击目标"仍受图像几何牵制,体验飘忽。
+
+**修法**:`lv_image` 只负责显示,上面叠一个**透明 `lv_button`** 作为手势层:
+
+```c
+s_gesture = lv_button_create(s_root);
+lv_obj_remove_style_all(s_gesture);
+lv_obj_set_size(s_gesture, 238, 90);
+lv_obj_set_style_bg_opa(s_gesture, LV_OPA_TRANSP, 0);
+lv_obj_add_flag(s_gesture, LV_OBJ_FLAG_CLICKABLE);
+// 事件绑在 s_gesture 上
+```
+
+固定尺寸 + 透明背景 + CLICKABLE,命中区域和显示彻底解耦。
+**教训:显示控件和交互控件要分离,别让一个控件同时干两件脆弱的活。**
+
+### 29.2 【手势】阈值太紧
+
+- `VIDEO_DRAG_PX` 8 → 16:手指轻触抖 6-10px 会被误判成拖拽,取消 tap
+- `VIDEO_DOUBLE_TAP_MS` 300 → 400:240px 手表上二次点击常落在 300ms 外
+
+### 29.3 【速率无数字】LV_USE_FLOAT=0 禁用 %f
+
+`CONFIG_LV_USE_FLOAT is not set` → `LV_USE_FLOAT=0` →
+
+```c
+// lv_sprintf_builtin.c
+#define PRINTF_DISABLE_SUPPORT_FLOAT    (!LV_USE_FLOAT)
+```
+
+于是 `lv_label_set_text_fmt("%.2fx", 1.5)` 只输出 "x",数字被吞。
+
+**修法**:手工格式化整数(permille 已存整数,天然无浮点):
+
+```c
+uint32_t whole = s_rate_milli / 1000u;
+uint32_t frac  = s_rate_milli % 1000u / 10u;
+lv_label_set_text_fmt(s_bar_val, "%lu.%02lux", whole, frac);
+```
+
+**教训:嵌入式 LVGL 里 `%f` 可能被编译期掐掉,凡是 `lv_*_set_text_fmt`
+含浮点的地方,要么用整数手动拼,要么先确认 `LV_USE_FLOAT`。**
+这个坑极其隐蔽:不报错、不崩溃,只是格式化结果静默残缺。
+
+### 29.4 fps profile 日志没出现的原因
+
+`#ifndef COS_VIDEO_FPS_PROFILE` 默认 0,之前只改了 C 源没接进构建,
+`idf.py build` 不会带 `-D`。现在接进了 CMake:
+
+```cmake
+set(COS_VIDEO_FPS_PROFILE 0 CACHE STRING "...")
+if(COS_VIDEO_FPS_PROFILE)
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC COS_VIDEO_FPS_PROFILE=1)
+endif()
+```
+
+开关方式:`idf.py build -DCOS_VIDEO_FPS_PROFILE=1`(或 menuconfig)。
+已验证:开关 1 时 `"fps profile"` 字符串编进 libmain.a,开关 0 时不编。
+
+---
+
+## 三十、播放结束不循环 + 用 LVGL 原生点击识别 + 双条布局（2026-11）
+
+> 视频播完不要重播;双击仍难生效;缩小胶囊、做两条(进度条/速率条),速率显示在右侧。
+
+### 30.1 播完不循环,静等触摸
+
+`_play_tick` 原来 `next >= total` 时 `next = 0` 无限循环。改为:
+
+```c
+if (next >= total) { _play_stop(); return; }   // 停在最后一帧
+```
+
+`_play_stop()` 会释放 `cos_pm_set_keep_screen_on(false)`,于是屏幕交回
+系统熄屏策略,自然进入"熄屏等触摸唤醒"。
+
+配套三处 **不要在唤醒/恢复时重启已结束的片子**:
+
+```c
+int total = clip_frame_count(s_player);
+if (total > 0 && s_frame < total - 1) _play_start();
+```
+- `_load_tick` 的 `s_screen_off` 恢复分支
+- `_on_resume`
+- 单击处理:已到最后一帧时先 `_seek_frame(0)` 再 `_play_start()`(重播)
+
+### 30.2 【双击难生效·真因】用 LVGL 原生点击识别,别自己数时间戳
+
+`lv_indev.c` 的 `indev_proc_short_click()` 已经实现了完整的点击连击判定:
+
+```c
+indev->pointer.short_click_streak++;                       // 连击计数
+if (lv_tick_elaps(last) > indev->long_press_time) streak=1; // 超时重置
+if (dx*dx+dy*dy > scroll_limit*scroll_limit)  streak=1;     // 移太远重置
+switch ((streak-1)%3) { case 0: SINGLE; case 1: DOUBLE; case 2: TRIPLE; }
+```
+
+默认 `long_press_time=400ms`、`scroll_limit=10px`。
+
+自己维护 `s_last_tap_t` + 一次性 timer 的方案有三个问题:
+1. 与 `lv_indev` 的连击状态**各记各的**,两边判定不一致
+2. 回调里 `lv_timer_delete(t)` 删自己,边界情况易残留
+3. 一旦按下-抬起间隔与自定窗口不匹配,双击**完全不触发**
+
+改为直接用原生事件:
+
+```c
+lv_obj_add_event_cb(s_gesture, cb, LV_EVENT_SHORT_CLICKED, NULL);   // 单击
+lv_obj_add_event_cb(s_gesture, cb, LV_EVENT_DOUBLE_CLICKED, NULL);  // 双击
+```
+
+**额外好处**:`SHORT_CLICKED` 只在连击结算后发出,双击的第一次点击
+**不会**触发单击动作,不需要"先执行再回滚",也就没有闪一下的问题。
+
+### 30.3 单一"双模式条"→ 两条常驻条
+
+旧设计:一个条 + 双击切模式(进度↔速率)。问题是:
+- 任何时刻只有一半功能可见
+- 切换依赖那个不稳的双击
+- 用户不知道当前是哪种模式
+
+新布局(240 圆屏,已解析验证四角全在圆内、无重叠):
+
+| 元素 | y | x | 说明 |
+|---|---|---|---|
+| 名称 | 24..42 | 全宽 | 滚动 |
+| 画面 | 46..135 | 1..239 | 238x89 CONTAIN |
+| 进度条 | 137..151 | 16..144 | 蓝色,右侧 `0:12/0:43` |
+| 速率条 | 153..167 | 16..144 | 琥珀色,右侧 `1.50x` |
+| 胶囊 | 180..220 | 54..186 | 132x40(原 156x56) |
+
+### 30.4 圆屏布局必须"逐角验证",不能只看肉眼
+
+胶囊从 156x56 缩到 140x44 时,**底角仍在圆外**:
+
+```
+W=140 H=44 y190..234 x50..190 -> (50,234) 和 (190,234) 超出圆
+```
+
+因为圆在底部收窄极快。用解析式逐角检查后定到 `132x40 @ y180`:
+
+```python
+def inside(x,y,r=120): return (x-120)**2+(y-120)**2 <= r*r
+all(inside(x,y) for x in (x1,x2) for y in (y1,y2))
+```
+
+**教训:圆屏上任何矩形控件都要做"四角在圆内"检查**,
+靠目测或经验数字会反复返工。
+
+### 30.5 单击/双击与拖动的关系
+
+拖动判定(PRESSING 里超过 `VIDEO_DRAG_PX`)不再用来"取消 tap"——
+LVGL 自己在移动超 `scroll_limit` 时就不发 SHORT_CLICKED 了。
+现在这个标志只用于按压高亮,逻辑更简单。
+
+---
+
+## 三十一、帧耗时实测 18ms：PSRAM 逐像素写 + -Og + XIP（2026-11）
+
+> 打开 profile 开关后实测:
+> `per-frame avg 18197us (decode 11473us + set_src 6724us) max 180390us
+>  => spin limit ~3 fps | now 44ms/frame, CPU 41%`
+
+### 31.1 先用数字反推,别猜
+
+240x134 = 32160 像素,decode 11473us → **356 ns/像素**。
+
+正常内存展开(查表+写 2 字节)应该是 **个位数纳秒**,356ns 说明
+**每次写都在付访问延迟,而不是带宽**。→ 定位到 PSRAM 小事务。
+
+### 31.2 根因链
+
+1. **缓冲都在 PSRAM**:`COS_MEM_POOL_ALLOC_THRESHOLD = 8KB`,
+   帧缓冲 64KB、段缓冲 1MB 全部走 PSRAM。
+2. **PSRAM 是 SPI/OCT 挂载**,单次随机访问有固定延迟;
+   逐 16-bit 写无法利用突发传输,代价全在事务开销上。
+3. **内部 DRAM 放不下**:steady-state 只剩 ~12KB(代码注释里已写明),
+   64KB 帧缓冲无处可挪 —— 不能靠"放内部"解决。
+4. **`-Og` 拖慢**:全局 `CONFIG_COMPILER_OPTIMIZATION_DEBUG=y`。
+5. **Flash 是 DIO/40MHz**:代码 XIP 取指带宽低,`-Og` 的冗长代码更吃亏。
+
+### 31.3 修的:合并写事务
+
+```c
+// 改前:每源字节 2 次 16-bit 写
+out[x] = lut[b>>4]; out[x+1] = lut[b & 0x0F];
+
+// 改后:每源字节 1 次 32-bit 写(2 像素打包)
+uint32_t w = (uint32_t)lut[b>>4] | ((uint32_t)lut[b & 0x0F] << 16);
+*out++ = w;
+```
+小端下 `w` 的低 16 位是左像素,与 `out[0],out[1]` 逐字节等价
+(已用独立测试程序比对确认)。
+
+### 31.4 修的:单文件 -O2
+
+```cmake
+set_source_files_properties(
+    ".../cos_video.c" ".../cos_video_player.c"
+    PROPERTIES COMPILE_OPTIONS "-O2")
+```
+GCC 取最后一个 `-O`,已确认 compile_commands.json 里是 `-Og -O2`。
+
+### 31.5 仍存在的固有成本(无法消除)
+
+- `lv_image_set_src()` **每次都 `lv_obj_invalidate()`**(lv_image.c:155),
+  即每帧强制重绘整块画面 → 6.7ms/set_src 属正常代价,
+  除非改成直接操作 draw buffer 绕开 LVGL 重绘。
+- 帧数据必须每帧展开一次(4bpp 索引 → RGB565),这是格式决定的。
+
+### 31.6 Flash 模式(未改,有风险)
+
+`sdkconfig` 当前 `CONFIG_ESPTOOLPY_FLASHMODE_DIO` + `FLASHFREQ_40M`,
+理论可提到 QIO/80MHz 提速 XIP。**但 QIO 依赖硬件走线支持,误改会变砖**,
+所以没有擅自修改,仅记录为可选优化项。
+
+### 31.7 教训
+
+性能问题先用"单位量"(ns/像素、MB/s)把数量级算出来,
+就能立刻区分"算法问题"和"访存问题"。
+356ns/像素这种数字一眼就知道不是算法错,而是每次访问都在付延迟。
+
+---
+
+## 三十二、三个 App 的底部胶囊统一为 132x40（2026-11）
+
+> 把 Album / Texthub 的悬浮胶囊改成和 Video 一致的大小。
+
+### 32.1 顺带修掉的圆屏裁切
+
+三个 App 原本是 156x56 @ `BOTTOM_MID, 0, -12`,即 y172..228、x42..198。
+逐角验证:
+
+```
+(42,228) 和 (198,228) 在圆外   -> 底角被 round mask 切掉
+```
+
+改成 **132x40 @ y180**(x54..186)后四角全部在圆内。
+
+**又一次印证 30.4 的结论:圆屏上的矩形控件必须逐角验算。**
+这次两个 App 的胶囊底部两角一直是缺的,只是没人注意到——
+因为切掉的正好是圆角边缘,看起来"像是设计的圆角"。
+
+### 32.2 统一参数
+
+| 项 | 值 |
+|---|---|
+| 胶囊 | 132 x 40,圆角 20(= h/2) |
+| 位置 | `set_pos((240-132)/2, 240-20-40)` = y180 |
+| 按钮 | 3 个 38 x 32,左右边距 6 |
+
+Video 用宏 (`CAPSULE_W/H/Y`),Album/Texthub 直接写字面量并注明
+"match the Video app",避免以后再次漂移。
+
+### 32.3 未动的部分
+
+底部指示标签(`BOTTOM_LEFT, 8, -16`,即 y212..224)与胶囊在
+x54..104 / y212..220 有轻微重叠。三个 App 一致,且 Video 一直是
+这么显示的没有视觉问题(胶囊从 x54 起,短文本不会压上),
+所以保持原样,不引入新的差异。

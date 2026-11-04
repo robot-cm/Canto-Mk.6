@@ -132,12 +132,24 @@ SYSTEM_ICONS = {
     "album": ("album", 48),           # album.bin (Launcher native Album app)
     "texthub": ("texthub", 48),       # texthub.bin (Launcher native Texthub app)
     "dictionary": ("dictionary", 48), # dictionary.bin (Launcher native Dictionary app)
+    "video": ("video", 48),           # video.bin (Launcher native Video app)
 }
+# NOTE: COS_IMG_VIDEO points at /sdcard/theme/icons/videos.bin (plural, same
+# as the app id), so the file written by this script is renamed at copy time:
+#   cp bin/video.bin <SD>/theme/icons/videos.bin
+# Source: resources/images/icon/videos.png (96x96 RGBA, downscaled to 48).
 
 
 def gen_one(name: str, size: int, out_dir: Path, force: bool = False) -> Path:
     webp, _ = SYSTEM_ICONS.get(name, (name, size))
-    src = WEBP_DIR / f"{webp}.webp" if webp else None
+    # Design sources may be .webp (canonical) or .png (drop-in user icons).
+    src = None
+    if webp:
+        for ext in (".webp", ".png"):
+            cand = WEBP_DIR / f"{webp}{ext}"
+            if cand.exists():
+                src = cand
+                break
     if src and src.exists():
         im = Image.open(src).convert("RGBA")
         if im.size != (size, size):

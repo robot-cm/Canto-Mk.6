@@ -28,6 +28,7 @@
 #include "cos_flash_light.h"
 #include "cos_album.h"
 #include "cos_texthub.h"
+#include "cos_video.h"
 #include "cos_dictionary.h"
 #if defined(CONFIG_PROFMONITOR_APP_ENABLE) && CONFIG_PROFMONITOR_APP_ENABLE
 #include "apps/profmonitor/cos_profmonitor.h"
@@ -107,6 +108,7 @@ const cos_sys_app_entry_t cos_sys_app_entry_list[COS_SYS_APP_LAST] = {cos_settin
 const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
     "com.cantomk6.album",
     "com.cantomk6.texthub",
+    "com.cantomk6.videos",
     "com.cantomk6.dictionary",
 #if defined(CONFIG_USB_MSC_APP_ENABLE) && CONFIG_USB_MSC_APP_ENABLE
     "com.cantomk6.usb_msc",
@@ -123,6 +125,7 @@ const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
 const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
     COS_IMG_ALBUM,
     COS_IMG_TEXTHUB,
+    COS_IMG_VIDEO,
     COS_IMG_DICTIONARY,
 #if defined(CONFIG_USB_MSC_APP_ENABLE) && CONFIG_USB_MSC_APP_ENABLE
     COS_IMG_USB_MSC,
@@ -139,6 +142,7 @@ const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
 const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
     cos_album_enter,
     cos_texthub_enter,
+    cos_video_enter,
     cos_dictionary_enter,
 #if defined(CONFIG_USB_MSC_APP_ENABLE) && CONFIG_USB_MSC_APP_ENABLE
     cos_usb_msc_enter,
