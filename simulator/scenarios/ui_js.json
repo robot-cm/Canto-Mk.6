@@ -1,0 +1,17 @@
+{
+  "name": "ui_js",
+  "desc": "cos.ui.* JerryScript 桥 4 profile 自检（原 --ui-js-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_ui_js_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

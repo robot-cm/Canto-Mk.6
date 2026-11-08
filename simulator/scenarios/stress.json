@@ -1,0 +1,17 @@
+{
+  "name": "stress",
+  "desc": "应用生命周期反复启停压力测试（原 --stress-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_stress_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "ui_framework_demo",
+  "desc": "自适应 Home 渲染 + 滑动越界断言（原 --ui-framework-demo）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_ui_framework_demo"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

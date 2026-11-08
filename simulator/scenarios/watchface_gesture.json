@@ -1,0 +1,17 @@
+{
+  "name": "watchface_gesture",
+  "desc": "表盘手势 catcher 方向路由（原 --watchface-gesture-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_watchface_gesture"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

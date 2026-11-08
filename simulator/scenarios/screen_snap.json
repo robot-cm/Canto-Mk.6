@@ -1,0 +1,17 @@
+{
+  "name": "screen_snap",
+  "desc": "表盘 + app 页 + 控制中心真实抓帧（原 --screen-snap）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_screen_snapshot"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

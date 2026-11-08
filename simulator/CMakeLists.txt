@@ -135,6 +135,18 @@ elseif(COS_SIM_SANITIZE AND WIN32)
         "enabled on Windows/MinGW builds (use Linux for diagnostics).")
 endif()
 
+# ── 对象账本（docs/simulator-overhaul.md 支柱 1） ──────────────
+# COS_OBJ_AUDIT=1 → 编入 simulator/obj_audit/（地址→世代号账本），
+# src/ 框架级挂点（logo 容器/activity view/root screen/overlay 层）生效。
+# 悬空指针访问即时报警（USE-AFTER-FREE / UNKNOWN-POINTER），退出时报告
+# 泄漏对象；cos_obj_audit_errors() 是场景引擎（支柱 2）的隐式断言。
+# 默认关（零开销）；诊断构建用 -DCOS_OBJ_AUDIT=1 开启。
+set(COS_OBJ_AUDIT "" CACHE STRING
+    "simulator LVGL object audit ledger (1 = on, empty = off)")
+if(COS_OBJ_AUDIT)
+    message(STATUS "COS_OBJ_AUDIT=1: object audit ledger enabled")
+endif()
+
 # ── LVGL(先建 lvgl 目标,根目录随后复用) ───────────────────────
 # LV_BUILD_CONF_DIR 指向 simulator/ → LVGL 编译时用 simulator/lv_conf.h;
 # os_desktop.cmake 对 lvgl 目标 PUBLIC 注入 LV_CONF_INCLUDE_SIMPLE +
@@ -173,6 +185,7 @@ add_subdirectory(${PROJECT_ROOT} cantomk6os_build)
 target_include_directories(cantomk6os_lib SYSTEM BEFORE PUBLIC
     "${SIM_DIR}"
     "${SIM_DIR}/esp_shim"
+    "${SIM_DIR}/obj_audit"
 )
 
 # COS_SIMULATOR 必须对 cantomk6os_lib 可见(PUBLIC → exe 一并继承):
@@ -187,7 +200,18 @@ target_include_directories(cantomk6os_lib SYSTEM BEFORE PUBLIC
 target_compile_definitions(cantomk6os_lib PUBLIC
     COS_SIMULATOR=1
     CONFIG_PROFMONITOR_APP_ENABLE=1
+    # video app(cos_video.c)默认 FPS_PROFILE=1,其 esp_timer_get_time()/
+    # g_clip_expand_us 均在 cos_video_player.c 的 COS_PLATFORM_ESP32 分支内,
+    # 模拟器无法链接 → 模拟器侧显式关掉(诊断开关本就不该在宿主上跑)。
+    COS_VIDEO_FPS_PROFILE=0
 )
+
+# 对象账本宏：开启时对 cantomk6os_lib 可见（src/ 侧挂点按它编译），
+# exe 一并继承（PUBLIC）。注意 cos_obj_audit.c 本身由 exe 目标编译，
+# 其 include 路径/宏在下方 exe 的 target_* 里同样注入。
+if(COS_OBJ_AUDIT)
+    target_compile_definitions(cantomk6os_lib PUBLIC COS_OBJ_AUDIT=1)
+endif()
 
 # 与真机编译器行为对齐:ESP-IDF 的 GCC 13 把「隐式函数声明」仅当警告,
 # 而 MinGW 的 GCC 16(>=14 起)默认将其视为硬错误。src/kernel/core/cos_core.c
@@ -213,6 +237,9 @@ file(GLOB SIM_FONT_SRC
 
 add_executable(cantomk6os_sim
     ${SIM_DIR}/main.c
+    ${SIM_DIR}/obj_audit/cos_obj_audit.c
+    ${SIM_DIR}/scenario/cos_scenario.c
+    ${SIM_DIR}/hotreload/cos_hot_reload.c
     ${SIM_DIR}/esp_shim/esp_heap_caps.c
     ${SIM_DIR}/esp_shim/esp_sntp_shim.c
     ${SIM_DIR}/esp_shim/freertos_shim.c
@@ -222,6 +249,8 @@ add_executable(cantomk6os_sim
 
 target_include_directories(cantomk6os_sim PRIVATE
     "${SIM_DIR}"
+    "${SIM_DIR}/obj_audit"
+    "${SIM_DIR}/scenario"
     "${SIM_DIR}/esp_shim"
     "${PROJECT_ROOT}/src"
     "${PROJECT_ROOT}/resources"
@@ -240,6 +269,11 @@ target_compile_definitions(cantomk6os_sim PRIVATE
     # 显式开启 _GNU_SOURCE(隐含 _POSIX_C_SOURCE/_DEFAULT_SOURCE);MinGW/macOS 忽略。
     _GNU_SOURCE=1
 )
+
+# 对象账本（exe 侧：cos_obj_audit.c 编在 exe 目标里，同样要吃到宏）
+if(COS_OBJ_AUDIT)
+    target_compile_definitions(cantomk6os_sim PRIVATE COS_OBJ_AUDIT=1)
+endif()
 
 # 同 cantomk6os_lib:GCC14+ 默认错误降级(见上方说明)
 target_compile_options(cantomk6os_sim PRIVATE
@@ -369,6 +403,16 @@ sim_pack_app(globaltime)
 sim_pack_app(stopwatch)
 sim_pack_app(timer)
 # texthub 已从 apps/ 移除(fc4dbc8)，不再打包
+
+# ── 支柱 3：热重载编译期路径 ──────────────────────────────────
+# 与 sim_pack_app 的打包约定一致：apps/<name>/ → build/fs/sdcard/apps/<id>.eapk。
+# Python/脚本路径必须在 find_package(Python3)/COS_PKG_BUILDER 之后注入。
+target_compile_definitions(cantomk6os_sim PRIVATE
+    COS_HOT_RELOAD_APPS_DIR="${PROJECT_ROOT}/apps"
+    COS_HOT_RELOAD_FS_DIR="${SIM_FS}"
+    COS_HOT_RELOAD_PYTHON="${Python3_EXECUTABLE}"
+    COS_HOT_RELOAD_PACKER="${COS_PKG_BUILDER}"
+)
 
 # ── Seed sample media(Gallery/Files 类 app 首跑内容) ─────────
 add_custom_command(TARGET cantomk6os_sim POST_BUILD

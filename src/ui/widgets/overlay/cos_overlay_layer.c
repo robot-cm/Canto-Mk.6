@@ -8,6 +8,9 @@
 #define COS_LOG_TAG "OverlayLayer"
 #include "cos_log.h"
 #include "cos_mem.h"
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+#include "obj_audit/cos_obj_audit.h"   /* 对象账本（simulator/obj_audit/） */
+#endif
 
 /* Static variables -------------------------------------------*/
 static lv_obj_t *_user_top_layer = NULL;
@@ -32,6 +35,11 @@ static lv_obj_t *_create_layer(void)
     lv_obj_set_scrollbar_mode(layer, LV_SCROLLBAR_MODE_OFF);
     lv_obj_remove_flag(layer, LV_OBJ_FLAG_CLICKABLE);
     lv_obj_remove_flag(layer, LV_OBJ_FLAG_SCROLLABLE);
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+    /* 对象账本：8 层 overlay 常驻整个会话，是挂载链溯源的锚点 */
+    COS_OBJ_AUDIT_TRACK(layer);
+    cos_obj_audit_attach_delete_cb(layer);
+#endif
     return layer;
 }
 

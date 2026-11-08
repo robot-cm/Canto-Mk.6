@@ -1,0 +1,17 @@
+{
+  "name": "cards_page",
+  "desc": "小卡片浮层 + chrome 注册（原 --cards-page-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_cards_page"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

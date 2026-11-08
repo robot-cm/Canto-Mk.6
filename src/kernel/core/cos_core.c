@@ -42,6 +42,9 @@
 #if COS_SIMULATOR
 #include "cos_sim_hw_mock.h"
 #endif
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+#include "obj_audit/cos_obj_audit.h"   /* 对象账本（simulator/obj_audit/） */
+#endif
 #include "cos_theme.h"
 #include "cos_config.h"
 #include "cos_config_internal.h"
@@ -233,6 +236,12 @@ void cos_logo_play(bool anim)
     // Create full screen container
     lv_obj_t *logo_container = lv_obj_create(scr);
     s_logo_container = logo_container;
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+    /* 对象账本（docs/simulator-overhaul.md 支柱 1）：
+     * 记账 + 挂 DELETE 回调，issue #4 的 logo 容器成为账本的首位住户 */
+    COS_OBJ_AUDIT_TRACK(logo_container);
+    cos_obj_audit_attach_delete_cb(logo_container);
+#endif
     /* 无论本容器被谁删除(显式 cos_logo_hide / 删 active screen 连坐),都先把
      * 静态指针清掉。这防止指针悬空后被 lv_obj_is_valid() 的"指针身份"匹配误判
      * 为有效(地址被新对象复用时),进而 lv_obj_delete 误删无辜活对象(ABA)。 */

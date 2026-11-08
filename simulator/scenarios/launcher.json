@@ -1,0 +1,17 @@
+{
+  "name": "launcher",
+  "desc": "真实 Launcher Home 4 profile 几何断言（原 --launcher-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_launcher_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

@@ -1,0 +1,29 @@
+{
+  "name": "demo_journal",
+  "desc": "纯 JSON 新场景：等待稳定 → 热键打开应用列表 → 抓帧（不新增任何 C 代码）",
+  "setup": {
+    "boot_frames": 30
+  },
+  "steps": [
+    {
+      "action": "key",
+      "sym": "l"
+    },
+    {
+      "action": "wait_frames",
+      "frames": 30,
+      "ms": 20
+    },
+    {
+      "action": "screenshot",
+      "file": "simulator/build/scenario_journal.ppm"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

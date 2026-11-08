@@ -1,0 +1,17 @@
+{
+  "name": "cards_api",
+  "desc": "卡片注册/注销/去重 API（原 --cards-api-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_cards_api"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

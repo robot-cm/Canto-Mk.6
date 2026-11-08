@@ -26,6 +26,9 @@
 #include "cos_event.h"
 #include "cos_image.h"
 #include "cos_touch.h"
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+#include "obj_audit/cos_obj_audit.h"   /* 对象账本（simulator/obj_audit/） */
+#endif
 /* Macros and Definitions -------------------------------------*/
 #define _ACTIVITY_STACK_INIT_CAPACITY 8
 #define _DEFAULT_TITLE_COLOR COS_COLOR_BLUE
@@ -674,6 +677,13 @@ static lv_obj_t *_view_create(lv_obj_t *parent)
      * activity handles its own horizontal gestures, so it is excluded here. */
     lv_obj_add_event_cb(view, _activity_on_gesture, LV_EVENT_GESTURE, NULL);
 
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+    /* 对象账本：activity view 是 issue #4 挂载链（overlay→swipe_panel→…）
+     * 的上层节点，记账后可全程溯源 */
+    COS_OBJ_AUDIT_TRACK(view);
+    cos_obj_audit_attach_delete_cb(view);
+#endif
+
     return view;
 }
 
@@ -1316,6 +1326,10 @@ cos_result_t cos_activity_controller_init(cos_activity_t *root_activity)
             lv_obj_delete(lv_screen_active());
         }
         _activity_ctx.root_screen = lv_obj_create(NULL);
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+        COS_OBJ_AUDIT_TRACK(_activity_ctx.root_screen);
+        cos_obj_audit_attach_delete_cb(_activity_ctx.root_screen);
+#endif
         lv_obj_set_scrollbar_mode(_activity_ctx.root_screen, LV_SCROLLBAR_MODE_OFF);
         lv_obj_remove_flag(_activity_ctx.root_screen, LV_OBJ_FLAG_SCROLLABLE);
         lv_screen_load(_activity_ctx.root_screen);
@@ -1467,6 +1481,10 @@ cos_activity_t *cos_activity_create_root(const cos_activity_lifecycle_t *lifecyc
             lv_obj_delete(lv_screen_active());
         }
         _activity_ctx.root_screen = lv_obj_create(NULL);
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+        COS_OBJ_AUDIT_TRACK(_activity_ctx.root_screen);
+        cos_obj_audit_attach_delete_cb(_activity_ctx.root_screen);
+#endif
         lv_obj_set_scrollbar_mode(_activity_ctx.root_screen, LV_SCROLLBAR_MODE_OFF);
         lv_obj_remove_flag(_activity_ctx.root_screen, LV_OBJ_FLAG_SCROLLABLE);
         lv_screen_load(_activity_ctx.root_screen);

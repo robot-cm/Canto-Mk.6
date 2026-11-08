@@ -41,6 +41,9 @@
 #include "ui/widgets/keyboard/cos_keyboard.h"
 #include "ui/framework/cos_ui_framework.h"
 #include "ui/framework/render/cos_framework_home.h" /* cos_ui_framework.h 不透传 framework_home 类型 */
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+#include "cos_obj_audit.h"   /* 对象账本（支柱 1，docs/simulator-overhaul.md） */
+#endif
 #include "ui/launcher/cos_launcher.h"   /* cos_launcher_build_home() */
 #include "ui/system/cos_round_clip.h"     /* cos_round_clip() */
 #include "ui/widgets/basic_widgets/cos_basic_widgets.h" /* cos_draw_buf_create */
@@ -61,6 +64,17 @@
 
 #include <math.h>
 #include <string.h>
+#include <ctype.h>
+
+#include "cos_scenario.h"   /* 支柱 2：JSON 场景引擎 */
+#include "hotreload/cos_hot_reload.h"   /* 支柱 3：应用热重载 */
+
+#ifdef _WIN32
+#include <process.h>        /* _spawnv：场景目录模式按独立进程执行 */
+#else
+#include <unistd.h>
+#include <sys/wait.h>
+#endif
 
 /* Crash localizer: on an access violation / abort, dump the faulting address
  * and a stack backtrace so we can map it with addr2line without a debugger. */
@@ -1118,6 +1132,86 @@ static void sim_grab_ppm(const char *name)
     free(argb);
 }
 
+/* ── 对象账本复现探针（支柱 1，docs/simulator-overhaul.md）──────────
+ * 两段式：
+ *   [A] 快乐路径：建容器→删容器→账本零报警（泄漏报告也为零）。
+ *   [B] 故意错误：建容器→记账→删容器→【访问悬空指针】→
+ *       cos_obj_audit_valid() 必须立即报警（在访问点，而非崩溃点），
+ *       并打印创建/删除/访问三点证据。这是 issue #4 型 ABA bug 的
+ *       "事前报警"能力验收。
+ * 退出码 0 = 两段都符合预期（含 [B] 必须报警的预期）。 */
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+static int sim_run_audit_probe(void)
+{
+    printf("=== Object audit probe (--audit-probe) ===\n");
+    fflush(stdout);
+    int rc = 0;
+
+    /* boot 流程的常驻对象（root_screen/view/overlay 层）不算泄漏：
+     * 标记基准，此后 report() 只统计 probe 内新入账的对象 */
+    cos_obj_audit_baseline();
+
+    /* [A] 快乐路径 */
+    int err_before = cos_obj_audit_errors();
+    {
+        lv_obj_t *cont = lv_obj_create(lv_layer_top());
+        COS_OBJ_AUDIT_TRACK(cont);
+        cos_obj_audit_attach_delete_cb(cont);
+        lv_obj_t *child = lv_obj_create(cont);
+        COS_OBJ_AUDIT_TRACK(child);
+        cos_obj_audit_attach_delete_cb(child);
+        if (!cos_obj_audit_valid(cont) || !cos_obj_audit_valid(child))
+        {
+            printf("[FAIL] live objects judged invalid by ledger\n");
+            rc = 1;
+        }
+        lv_obj_delete(cont);   /* 连坐删 child，账本应收平 */
+    }
+    if (cos_obj_audit_errors() != err_before)
+    {
+        printf("[FAIL] happy-path produced audit errors\n");
+        rc = 1;
+    }
+    else
+    {
+        printf("[OK]   happy-path: create/delete zero audit errors\n");
+    }
+
+    /* [B] 故意 use-after-free：预期账本报警 */
+    err_before = cos_obj_audit_errors();
+    lv_obj_t *doomed = lv_obj_create(lv_layer_top());
+    COS_OBJ_AUDIT_TRACK(doomed);
+    cos_obj_audit_attach_delete_cb(doomed);
+    lv_obj_delete(doomed);
+    /* 悬空访问：issue #4 的 cos_logo_hide 正是这一形态——
+     * is_valid 按指针身份误判 → 误删活对象。账本必须在这里拦下。 */
+    bool ledger_verdict = cos_obj_audit_valid(doomed);
+    int   new_errors    = cos_obj_audit_errors() - err_before;
+    if (ledger_verdict == false && new_errors >= 1)
+    {
+        printf("[OK]   use-after-free caught at ACCESS point "
+               "(errors +%d, verdict=false)\n", new_errors);
+    }
+    else
+    {
+        printf("[FAIL] use-after-free NOT caught (verdict=%d, errors +%d)\n",
+               (int)ledger_verdict, new_errors);
+        rc = 1;
+    }
+
+    /* 泄漏报告：[A][B] 的对象都已删除，应为 0 */
+    int leaked = cos_obj_audit_report(NULL, 0);
+    if (leaked != 0)
+    {
+        printf("[FAIL] unexpected leaked objects: %d\n", leaked);
+        rc = 1;
+    }
+
+    printf("=== audit probe done (exit=%d) ===\n", rc);
+    return rc;
+}
+#endif /* COS_SIMULATOR && COS_OBJ_AUDIT */
+
 static int sim_run_render_check(void)
 {
     printf("=== Render-check: dump presented pixels (incl. overlays) to PPM ===\n");
@@ -1907,6 +2001,56 @@ static void _alarm_write_alarms(const char *alarms_json)
  * 三个 report 接口都走 cos_dispatcher_call() 异步投递，因此可以安全地
  * 在 SDL 事件过滤回调里直接调用。未识别的按键放行给 LVGL 键盘 indev。
  * ------------------------------------------------------------------ */
+/* 键盘热键表：SDL 事件过滤器与场景引擎（key 动作）共用。
+ * 返回 0 = 已消费；1 = 放行给 LVGL 键盘 indev。 */
+static int _sim_dispatch_hotkey(int sym)
+{
+    switch (sym) {
+        case SDLK_l:   /* L — 打开应用列表 */
+            printf("[INFO] [Sim] Hotkey 'L' pressed — opening app list\n");
+            fflush(stdout);
+            cos_app_list_enter();
+            return 0;
+        case SDLK_r:   /* R — 返回上一级 */
+            printf("[INFO] [Sim] Hotkey 'R' pressed — going back\n");
+            fflush(stdout);
+            cos_activity_back();
+            return 0;
+        case SDLK_c: { /* C — 开/关控制中心 */
+            cos_control_center_t *cc = cos_control_center_get_instance();
+            printf("[INFO] [Sim] Hotkey 'C' pressed — toggling control center (instance=%p)\n",
+                   (void *)cc);
+            fflush(stdout);
+            /* 先让面板内容可见：关闭态下它保持隐藏，以免左侧触摸条
+             * 抢走表盘 catcher 的右滑手势。随后再切换开/关。 */
+            cos_control_center_show();
+            cos_control_panel_slide_change();
+            return 0;
+        }
+        case SDLK_h:   /* H — 直接回到表盘 */
+            printf("[INFO] [Sim] Hotkey 'H' pressed — back to watchface\n");
+            fflush(stdout);
+            cos_activity_back_to_watchface();
+            return 0;
+        case SDLK_w: { /* W — 切换 WOS 演示 app */
+            printf("[INFO] [Sim] Hotkey 'W' pressed — toggling WOS demo app\n");
+            fflush(stdout);
+            if (wos_app_manager_get_state() == WOS_APP_STATE_ACTIVE ||
+                wos_app_manager_get_state() == WOS_APP_STATE_LAUNCHING) {
+                wos_app_manager_close();
+            } else {
+                wos_app_manager_open("demo");
+            }
+            return 0;
+        }
+        case SDLK_ESCAPE:
+            g_running = 0;
+            return 0;
+        default:
+            return 1;   /* 其它按键放行给 LVGL 键盘 indev */
+    }
+}
+
 static int SDLCALL _sim_sdl_event_filter(void *userdata, SDL_Event *event)
 {
     (void)userdata;
@@ -1945,50 +2089,7 @@ static int SDLCALL _sim_sdl_event_filter(void *userdata, SDL_Event *event)
         case SDL_KEYDOWN:
             if (event->key.repeat)
                 return 0;
-            switch (event->key.keysym.sym) {
-                case SDLK_l:   /* L — 打开应用列表 */
-                    printf("[INFO] [Sim] Hotkey 'L' pressed — opening app list\n");
-                    fflush(stdout);
-                    cos_app_list_enter();
-                    return 0;
-                case SDLK_r:   /* R — 返回上一级 */
-                    printf("[INFO] [Sim] Hotkey 'R' pressed — going back\n");
-                    fflush(stdout);
-                    cos_activity_back();
-                    return 0;
-                case SDLK_c: { /* C — 开/关控制中心 */
-                    cos_control_center_t *cc = cos_control_center_get_instance();
-                    printf("[INFO] [Sim] Hotkey 'C' pressed — toggling control center (instance=%p)\n",
-                           (void *)cc);
-                    fflush(stdout);
-                    /* 先让面板内容可见：关闭态下它保持隐藏，以免左侧触摸条
-                     * 抢走表盘 catcher 的右滑手势。随后再切换开/关。 */
-                    cos_control_center_show();
-                    cos_control_panel_slide_change();
-                    return 0;
-                }
-                case SDLK_h:   /* H — 直接回到表盘 */
-                    printf("[INFO] [Sim] Hotkey 'H' pressed — back to watchface\n");
-                    fflush(stdout);
-                    cos_activity_back_to_watchface();
-                    return 0;
-                case SDLK_w: { /* W — 切换 WOS 演示 app */
-                    printf("[INFO] [Sim] Hotkey 'W' pressed — toggling WOS demo app\n");
-                    fflush(stdout);
-                    if (wos_app_manager_get_state() == WOS_APP_STATE_ACTIVE ||
-                        wos_app_manager_get_state() == WOS_APP_STATE_LAUNCHING) {
-                        wos_app_manager_close();
-                    } else {
-                        wos_app_manager_open("demo");
-                    }
-                    return 0;
-                }
-                case SDLK_ESCAPE:
-                    g_running = 0;
-                    return 0;
-                default:
-                    return 1;   /* 其它按键放行给 LVGL 键盘 indev */
-            }
+            return _sim_dispatch_hotkey(event->key.keysym.sym);
 
         default:
             return 1;
@@ -2028,8 +2129,835 @@ static void _sim_boot_until_root(void)
     cos_pm_set_sleep_timeout(1000000u);
 }
 
+static int sim_run_alarm_test(void)
+{
+    int pass = 0, fail = 0;
+#define ALM_CHECK(c, m) do {                                            \
+        if (c) { pass++; printf("[OK]   %s\n", m); }               \
+        else      { fail++; printf("[FAIL] %s\n", m); }            \
+    } while (0)
+
+    /* helpers used: _alarm_find_label / _alarm_write_alarms /
+     * _alarm_fake_dt / _alarm_fake_ops (all file-scope above) */
+    cos_dev_time_t *_td = cos_dev_time_get_instance();
+    const cos_dev_time_ops_t *_saved_ops = _td->ops;
+
+    /* --- settle the LVGL tick so timers/animations actually advance --- */
+    lv_tick_set_cb(NULL);
+    for (int _k = 0; _k < 12; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+
+    /* find the pointer indev for tap injection */
+    lv_indev_t *indev = NULL;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) { indev = i; break; }
+    ALM_CHECK(indev != NULL, "pointer indev present");
+    if (!indev)
+    {
+        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+        return 1;
+    }
+
+    /* tap = single-frame press + immediate release (Case-J proven pattern) */
+#define ALM_TAP(px, py) do {                                            \
+        _hg_indev_steps = 0; _hg_indev_idx = 0;                     \
+        _hg_indev_start_x = (px); _hg_indev_end_x = (px); _hg_indev_y = (py); \
+        lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);       \
+        for (int _k = 0; _k < 6; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
+        for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+    } while (0)
+
+    /* pump N milliseconds of virtual time, running timers + dispatcher */
+#define ALM_PUMP(ms) do {                                               \
+        int _n = (ms) / 20;                                         \
+        for (int _k = 0; _k < _n; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+    } while (0)
+
+    /* restart helper: pop back to watchface, settle deferred cleanup, relaunch */
+#define ALM_RELAUNCH() do {                                             \
+        cos_activity_back_to_watchface();                           \
+        for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+        ALM_CHECK(cos_app_launch_immediately("com.cantomk6.alarm") == COS_OK, "relaunch com.cantomk6.alarm"); \
+        for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+        view = cos_activity_get_view(cos_activity_get_current());  \
+        ALM_CHECK(view != NULL, "relaunched activity view present"); \
+    } while (0)
+
+    /* The time service (cos_time_get) re-anchors to the RTC/fake device at
+     * most once per 1000 ms and otherwise interpolates from its last anchor.
+     * After swapping in the fake clock we must therefore pump >1 s so the
+     * next cos_time_get() call (app checkDue runs every 1000 ms) re-anchors
+     * to the fake datetime — otherwise the ring fires late or against a
+     * stale anchor. ALM_SET_FAKE forces that re-anchoring. */
+#define ALM_SET_FAKE(hh, mm) do {                                       \
+        _alarm_fake_dt.hour = (hh); _alarm_fake_dt.min = (mm);      \
+        _alarm_fake_dt.sec = 0; _alarm_fake_dt.ms = 0;              \
+        ALM_PUMP(2200);   /* >= 2 re-anchor windows */              \
+    } while (0)
+
+    lv_obj_t *view = NULL;
+    printf("=== Alarm app headless test ===\n");
+
+    /* [1] empty state: no alarms -> "No alarms" + "Tap + to add" visible */
+    _alarm_write_alarms("[]");
+    ALM_CHECK(cos_app_launch_immediately("com.cantomk6.alarm") == COS_OK, "launch com.cantomk6.alarm");
+    for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    view = cos_activity_get_view(cos_activity_get_current());
+    ALM_CHECK(view != NULL, "activity view present");
+    {
+        lv_obj_t *ttl = _alarm_find_label(view, "No alarms");
+        lv_obj_t *sub = _alarm_find_label(view, "Tap + to add");
+        ALM_CHECK(ttl && !lv_obj_has_flag(ttl, LV_OBJ_FLAG_HIDDEN), "empty state: 'No alarms' visible");
+        ALM_CHECK(sub && !lv_obj_has_flag(sub, LV_OBJ_FLAG_HIDDEN), "empty state: 'Tap + to add' visible");
+    }
+
+    /* [2] one alarm (07:30, ON, daily) -> list row time + ON toggle */
+    _alarm_write_alarms("[{\"id\":0,\"h\":7,\"m\":30,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
+    ALM_RELAUNCH();
+    {
+        lv_obj_t *t = _alarm_find_label(view, "07:30");
+        lv_obj_t *on = _alarm_find_label(view, "ON");
+        lv_obj_t *e = _alarm_find_label(view, "No alarms");
+        ALM_CHECK(t && !lv_obj_has_flag(t, LV_OBJ_FLAG_HIDDEN), "list row shows alarm time 07:30");
+        ALM_CHECK(on != NULL, "list row toggle shows ON");
+        ALM_CHECK(e && lv_obj_has_flag(e, LV_OBJ_FLAG_HIDDEN), "'No alarms' hidden when a list entry exists");
+    }
+
+    /* [2b] real tap on the ON/OFF toggle (row0 center ~ (153,60)) -> OFF */
+    ALM_TAP(153, 60);
+    ALM_CHECK(_alarm_find_label(view, "OFF") != NULL, "tap toggle -> OFF label");
+    /* persistence: relaunch reloads the saved OFF state */
+    ALM_RELAUNCH();
+    ALM_CHECK(_alarm_find_label(view, "OFF") != NULL, "OFF state persisted across relaunch");
+
+    /* [3] add wizard: "+" opens TIME; NEXT advances steps; SAVE returns home */
+    ALM_TAP(154, 201);   /* addBtn center (128+26, 30+156+15) */
+    lv_obj_t *stepTtl = _alarm_find_label(view, "TIME");
+    lv_obj_t *editC = stepTtl ? lv_obj_get_parent(stepTtl) : NULL;
+    ALM_CHECK(stepTtl && editC && !lv_obj_has_flag(editC, LV_OBJ_FLAG_HIDDEN),
+              "add wizard opens on TIME step");
+    ALM_TAP(165, 184);   /* navNext center (130+35, 30+140+14) */
+    ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "WEEKDAYS") == 0, "NEXT -> WEEKDAYS step");
+    ALM_TAP(165, 184);
+    ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "REPEAT") == 0, "NEXT -> REPEAT step");
+    ALM_TAP(165, 184);
+    ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "NOTE") == 0, "NEXT -> NOTE step");
+    ALM_TAP(165, 184);   /* SAVE */
+    ALM_CHECK(stepTtl && lv_obj_has_flag(lv_obj_get_parent(stepTtl), LV_OBJ_FLAG_HIDDEN),
+              "SAVE returns to home list (edit container hidden)");
+
+    /* [4] ring overlay with fake clock 12:34:00 */
+    _alarm_fake_dt.year = 2026; _alarm_fake_dt.month = 8; _alarm_fake_dt.day = 17;
+    _alarm_fake_dt.day_of_week = 1;
+    _td->ops = &_alarm_fake_ops;      /* swap in fake clock */
+    ALM_SET_FAKE(12, 34);             /* force the time service to re-anchor */
+    _alarm_write_alarms("[{\"id\":0,\"h\":12,\"m\":34,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
+    ALM_RELAUNCH();
+    ALM_PUMP(4000);                   /* let checkDue (every 1 s) fire the ring */
+    {
+        lv_obj_t *ttl = _alarm_find_label(view, "ALARM");
+        lv_obj_t *ov = ttl ? lv_obj_get_parent(ttl) : NULL;
+        ALM_CHECK(ov != NULL, "ring overlay: ALARM title label present");
+        ALM_CHECK(ov && !lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
+                  "ring overlay visible (ringC not HIDDEN)");
+        /* search inside the ring container so the list-row "HH:MM" cannot
+         * be mistaken for the ring time label */
+        ALM_CHECK(ov && _alarm_find_label(ov, "12:34") != NULL,
+                  "ring overlay: time label shows 12:34");
+        ALM_CHECK(ov && _alarm_find_label(ov, "OFF") != NULL, "ring overlay: OFF button present");
+        ALM_CHECK(ov && _alarm_find_label(ov, "SNOOZE") != NULL, "ring overlay: SNOOZE button present");
+
+        /* CRITICAL: move the fake clock past the match window BEFORE tapping
+         * OFF, otherwise the 100 ms due-check could re-trigger the ring. */
+        _alarm_fake_dt.min = 35;
+        ALM_PUMP(300);
+        ALM_TAP(75, 205);   /* offBtn center (44+31, 192+13) */
+        ALM_CHECK(ov && lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
+                  "ring overlay hidden after tapping OFF");
+    }
+
+    /* [5] no ring when the time does not match (clock 12:20 vs alarm 12:35) */
+    ALM_SET_FAKE(12, 20);   /* re-anchor to 12:20 BEFORE writing the alarm */
+    _alarm_write_alarms("[{\"id\":0,\"h\":12,\"m\":35,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
+    ALM_RELAUNCH();
+    ALM_PUMP(4000);
+    {
+        lv_obj_t *ttl = _alarm_find_label(view, "ALARM");
+        lv_obj_t *ov = ttl ? lv_obj_get_parent(ttl) : NULL;
+        ALM_CHECK(ov == NULL || lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
+                  "no ring when fake clock (12:20) != alarm (12:35)");
+    }
+
+    _td->ops = _saved_ops;   /* restore real clock */
+
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+#undef ALM_TAP
+#undef ALM_PUMP
+#undef ALM_SET_FAKE
+#undef ALM_RELAUNCH
+#undef ALM_CHECK
+    return (fail == 0) ? 0 : 1;
+}
+
+static int sim_run_cards_api(void)
+{
+    int pass = 0, fail = 0;
+#define API_CHECK(cond, msg) do {                                            \
+        if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
+        else      { fail++; printf("[FAIL] %s\n", msg); }               \
+    } while (0)
+
+    cos_cards_page_t *cp = cos_cards_page_get_instance();
+    API_CHECK(cp != NULL, "cards page instance present");
+    int base = cp ? (int)cp->card_count : 0;
+    uint32_t base_children = (cp && cp->cards) ? lv_obj_get_child_cnt(cp->cards) : 0;
+
+    cos_card_handle_t h = cos_cards_page_register_card(&(cos_card_desc_t){
+        .id = "app_test", .title = "AppCard", .accent = lv_color_hex(0x3355AA),
+        .priority = 5, .build = NULL, .click = NULL, .user_data = NULL });
+    API_CHECK(h != NULL, "register_card returns a non-NULL handle");
+    API_CHECK(cp && (int)cp->card_count == base + 1, "card_count incremented after register");
+    if (cp && cp->cards)
+    {
+        uint32_t n = lv_obj_get_child_cnt(cp->cards);
+        API_CHECK(n == base_children + 1, "container child count grew by 1 after register");
+    }
+
+    cos_cards_page_unregister_card(h);
+    API_CHECK(cp && (int)cp->card_count == base, "card_count restored after unregister");
+    if (cp && cp->cards)
+    {
+        uint32_t n = lv_obj_get_child_cnt(cp->cards);
+        API_CHECK(n == base_children, "container child count restored after unregister");
+    }
+
+    /* De-dup: re-registering the same id replaces, count unchanged. */
+    cos_card_handle_t h1 = cos_cards_page_register_card(&(cos_card_desc_t){
+        .id = "app_test", .title = "AppCard2", .accent = lv_color_hex(0x5533AA),
+        .priority = 5, .build = NULL, .click = NULL, .user_data = NULL });
+    API_CHECK(h1 != NULL, "re-register same id succeeds");
+    API_CHECK(cp && (int)cp->card_count == base + 1, "re-register same id does not grow count");
+    cos_cards_page_unregister_card(h1);
+    API_CHECK(cp && (int)cp->card_count == base, "card_count restored after re-register+unregister");
+
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+#undef API_CHECK
+    return (fail == 0) ? 0 : 1;
+}
+
+static int sim_run_cards_page(void)
+{
+    /* Includes below the test function definition; pull them in here. */
+#include "framework/chrome/cos_chrome_manager.h"
+    /* The simulator already booted through cos_core, which calls
+     * cos_cards_page_init() and registers the overlay. Just verify. */
+    int pass = 0, fail = 0;
+#define CP_CHECK(cond, msg) do {                                            \
+        if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
+        else      { fail++; printf("[FAIL] %s\n", msg); }               \
+    } while (0)
+
+    cos_cards_page_t *cp = cos_cards_page_get_instance();
+    CP_CHECK(cp != NULL, "cards page instance created during boot");
+    if (cp)
+    {
+        CP_CHECK(cp->swipe_panel != NULL, "cards page has a swipe panel");
+        CP_CHECK(cp->cards != NULL, "cards page has a card container");
+        CP_CHECK(cp->card_count == 0, "cards page boots with NO seed cards (deleted; re-added via apps)");
+        CP_CHECK(cp->header != NULL, "cards page has a header");
+        CP_CHECK(cp->header_time != NULL && cp->header_date != NULL, "header has time + date labels");
+        /* Verify the cards container has children matching card_count. */
+        if (cp->cards)
+        {
+            uint32_t n = lv_obj_get_child_cnt(cp->cards);
+            /* header + 0 cards = 1 child expected now (seeds removed) */
+            CP_CHECK((int)n >= (int)cp->card_count,
+                     "card container has child count >= card_count");
+        }
+    }
+    /* Verify the cards page is registered with the chrome manager.
+     * We can't directly query the registered list (private), but we
+     * CAN trigger an open/close cycle and observe that the overlay
+     * descriptor is non-NULL. */
+    const cos_chrome_overlay_t *od = cos_cards_page_get_overlay_descriptor();
+    CP_CHECK(od != NULL && od->name && strcmp(od->name, "cards_page") == 0,
+             "cards page chrome overlay descriptor registered");
+    /* Verify the touch strip is enabled after a show() call. */
+    cos_cards_page_show();
+    if (cp && cp->swipe_panel && cp->swipe_panel->sw)
+    {
+        lv_obj_t *to = cos_slide_widget_get_touch_obj(cp->swipe_panel->sw);
+        CP_CHECK(to && !lv_obj_has_flag(to, LV_OBJ_FLAG_HIDDEN),
+                 "cards page touch strip visible after show()");
+    }
+    cos_cards_page_hide();
+    if (cp && cp->swipe_panel && cp->swipe_panel->sw)
+    {
+        lv_obj_t *to = cos_slide_widget_get_touch_obj(cp->swipe_panel->sw);
+        CP_CHECK(to && lv_obj_has_flag(to, LV_OBJ_FLAG_HIDDEN),
+                 "cards page touch strip hidden after hide()");
+    }
+
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+#undef CP_CHECK
+    return (fail == 0) ? 0 : 1;
+}
+
+static int sim_run_home_gesture_indev(void)
+{
+    cos_watchface_instance_t *w = cos_watchface_builtin_create();
+    if (!w || !w->activity) { printf("[FAIL] watchface instance/activity not created\n"); return 1; }
+    cos_activity_replace_root(w->activity);
+    lv_tick_set_cb(NULL);
+    /* Let the watch face lay out (catcher full-screen) before swiping. */
+    for (int _k = 0; _k < 12; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+
+    lv_indev_t *indev = NULL;
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) { indev = i; break; }
+    if (!indev) { printf("[FAIL] no pointer indev found\n"); return 1; }
+
+    cos_control_center_t *cc = cos_control_center_get_instance();
+    if (!cc || !cc->swipe_panel) { printf("[FAIL] control center instance/panel missing\n"); return 1; }
+
+    int pass = 0, fail = 0;
+#define INDV_CHECK(c, m) do {                                            \
+        if (c) { pass++; printf("[OK]   %s\n", m); }                \
+        else      { fail++; printf("[FAIL] %s\n", m); }             \
+    } while (0)
+
+    /* Helper: close the panel if open, then settle. */
+#define INDV_CLOSE() do {                                                \
+        cos_slide_widget_state_t _s = cos_slide_widget_get_state(cc->swipe_panel->sw); \
+        if (_s == COS_SLIDE_WIDGET_STATE_OPEN) {                    \
+            cos_swipe_panel_pull_back(cc->swipe_panel);             \
+            for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+        }                                                            \
+    } while (0)
+
+    /* Helper: drive one real swipe through lv_indev_read (PRESS -> drag ->
+     * RELEASE), then settle animations. cos_dispatch_tick() runs the
+     * deferred activity-cleanup queue (the real main loop does this) so the
+     * app-list -> watchface destroy path is actually exercised. */
+/* `px` = per-frame travel in pixels. Real mice deliver 1-4 px per frame; use
+     * 4 px so LVGL's 10 px scroll threshold is crossed mid-gesture exactly as
+     * it is in the real window. */
+#define INDV_SWIPE_N(sx, ex, px) do {                                    \
+        int _dist = ((ex) > (sx)) ? ((ex) - (sx)) : ((sx) - (ex));   \
+        _hg_indev_steps = (_dist / (px) > 0) ? (_dist / (px)) : 1;   \
+        _hg_indev_idx = 0; _hg_indev_start_x = (sx); _hg_indev_end_x = (ex); \
+        lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);        \
+        int _reads = _hg_indev_steps + 6;                            \
+        for (int _k = 0; _k < _reads; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
+        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+    } while (0)
+#define INDV_SWIPE(sx, ex) INDV_SWIPE_N(sx, ex, 4)
+/* 垂直 swipe（上下滑退出验证）：x 固定 120，y 插值 4px/帧 */
+#define INDV_SWIPE_V(sy, ey) do {                                        \
+        int _dist = ((ey) > (sy)) ? ((ey) - (sy)) : ((sy) - (ey));   \
+        _hg_indev_steps = (_dist / 4 > 0) ? (_dist / 4) : 1;         \
+        _hg_indev_idx = 0; _hg_indev_has_y = 1;                      \
+        _hg_indev_start_y = (sy); _hg_indev_end_y = (ey);            \
+        _hg_indev_start_x = 120; _hg_indev_end_x = 120; _hg_indev_y = 120; \
+        lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);        \
+        int _reads = _hg_indev_steps + 6;                            \
+        for (int _k = 0; _k < _reads; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
+        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
+        _hg_indev_has_y = 0;                                         \
+    } while (0)
+
+    /* Case A: right-swipe from the LEFT edge (the natural control-bar pull). */
+    INDV_CLOSE();
+    /* Left-edge swipe: start at x=60 so the press lands on the home
+     * catcher (the closed control center hides its 50px touch strip). */
+    INDV_SWIPE(60, 235);
+    INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
+               "left-edge right-swipe opens control center (REAL event path)");
+
+    /* Case B: right-swipe from the CENTER (catcher handles it). */
+    INDV_CLOSE();
+    INDV_SWIPE(130, 235);
+    INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
+               "center right-swipe opens control center (REAL event path)");
+
+    /* Case C: left-swipe from the CENTER (user reports this WORKS in the
+     * real window -> opens the app list). Used to confirm the indev harness
+     * actually delivers events to the catcher at all. */
+    INDV_CLOSE();  /* Case B left the control center OPEN; close it first
+                    * or this press lands on the CC panel, not the catcher. */
+    INDV_SWIPE(130, 20);
+    INDV_CHECK(cos_activity_get_current() &&
+               cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_APP_LIST,
+               "center left-swipe opens app list (REAL event path)");
+
+    /* Case D: RIGHT-swipe on the APP page (now open from Case C) must pop
+     * back to the watchface. Exercises the REAL exit path of the current
+     * app-list page (built-in bubble_grid) — 退出手势 = 右滑
+     * (cos_activity.c `_indev_swipe_back_cb` 仅接受 LV_DIR_RIGHT)。 */
+    INDV_SWIPE(20, 235);
+    INDV_CHECK(cos_activity_get_current() &&
+               cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE,
+               "app-page RIGHT-swipe exits back to watchface (REAL event path)");
+
+    /* Case E: a SLOW swipe must NOT be hijacked by the long-press handler.
+     * LVGL fires LV_EVENT_LONG_PRESSED on elapsed time alone (400 ms) and
+     * never cancels it when the finger moves, so a deliberate 1-2 px/frame
+     * swipe used to open the watchface list mid-gesture and swallow the rest
+     * of the gesture. That is why the control center "randomly" refused to
+     * open and why a slow left-swipe landed on a page that would not exit.
+     * 2 px/frame over 225 px = ~112 samples = ~1.8 s of press: far past the
+     * long-press threshold. */
+    INDV_CLOSE();
+    INDV_SWIPE_N(10, 235, 2);
+    INDV_CHECK(cos_activity_get_current() &&
+               cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE,
+               "SLOW swipe does not open the watchface list (long-press needs to be stationary)");
+    INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
+               "SLOW right-swipe still opens control center");
+
+    /* Case F: a stationary long press MUST still open the watchface list
+     * (the fix must not break press-and-hold to change watchface). */
+    INDV_CLOSE();
+    /* Hold still for ~1.2 s. Use a huge step count with a 1 px span so every
+     * sample lands on the same integer coordinate and stays in the PRESSED
+     * branch — note lv_timer_handler() ALSO drives the indev read timer, so
+     * the sample index advances faster than this loop and must not be allowed
+     * to run past `steps` (that would emit a spurious RELEASED). */
+    _hg_indev_steps = 100000;
+    _hg_indev_idx = 0; _hg_indev_start_x = 120; _hg_indev_end_x = 121;
+    lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
+    for (int _k = 0; _k < 60; _k++) {
+        lv_tick_inc(20);
+        lv_indev_read(indev);         /* must be explicit: lv_timer_handler() does not drive this read_cb */
+        lv_timer_handler();
+    }
+    _hg_indev_idx = 100001;           /* force RELEASED */
+    lv_tick_inc(20); lv_indev_read(indev);
+    for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    INDV_CHECK(cos_activity_get_current() &&
+               cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE_LIST,
+               "stationary long-press still opens the watchface list");
+    cos_activity_back_to_watchface();
+    for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+
+    /* Case G: the 'C' hotkey path. Exercises exactly what the SDL key handler
+     * calls, so the keyboard shortcut is proven to work rather than merely
+     * proven to compile. It must open the panel, and toggle it shut again. */
+    INDV_CLOSE();
+    cos_control_center_show();
+    cos_control_panel_slide_change();
+    for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
+               "hotkey 'C' path opens control center");
+    cos_control_center_show();
+    cos_control_panel_slide_change();
+    for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) != COS_SLIDE_WIDGET_STATE_OPEN,
+               "hotkey 'C' path closes control center again");
+
+    /* Case H: WOS framework — open the demo app, then LEFT-swipe must
+     * close it (App Manager swipe-back). Validates the new framework's
+     * gesture routing AND the deferred cleanup (state returns to IDLE). */
+    INDV_CLOSE();
+    wos_app_manager_open("demo");
+    for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    INDV_CHECK(wos_app_manager_get_state() == WOS_APP_STATE_ACTIVE,
+               "wos open('demo') reaches ACTIVE");
+    INDV_SWIPE_V(200, 60);   /* UP-swipe across the app page (退出手势=上下滑) */
+    INDV_CHECK(wos_app_manager_get_state() == WOS_APP_STATE_IDLE,
+               "wos UP-swipe closes the app (deferred cleanup -> IDLE)");
+
+    /* Case I: REAL JerryScript eapk app (com.cantomk6.timer) launched via
+     * the activity framework. RIGHT-swipe anywhere on the page must back
+     * out to the watchface. This exercises the _indev_swipe_back_cb path
+     * (退出手势 = 右滑)。*/
+    INDV_CLOSE();
+    cos_activity_back_to_watchface();
+    for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    bool jsapp_ok = (cos_app_launch_immediately("com.cantomk6.timer") == COS_OK);
+    INDV_CHECK(jsapp_ok, "launch 'com.cantomk6.timer' (eapk)");
+    if (jsapp_ok) {
+        /* Let the activity enter + spm_app_run + JS main.js execute + layout. */
+        for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+        cos_activity_t *cur_a = cos_activity_get_current();
+        INDV_CHECK(cur_a && cos_activity_get_type(cur_a) == COS_ACTIVITY_TYPE_APP,
+                   "JS eapk app is the current activity");
+        /* 左滑不再退出（退出手势 = 右滑） */
+        INDV_SWIPE(120, 20);
+        cos_activity_t *after_a = cos_activity_get_current();
+        INDV_CHECK(after_a && cos_activity_get_type(after_a) == COS_ACTIVITY_TYPE_APP,
+                   "left-swipe inside JS eapk app does NOT exit (exit gesture = right)");
+        /* Drive a RIGHT-swipe from the CENTER of the screen — lands on
+         * app content (a JS-created lv.obj), reproducing the real-window
+         * gesture path. */
+        INDV_SWIPE(20, 235);
+        after_a = cos_activity_get_current();
+        INDV_CHECK(after_a && cos_activity_get_type(after_a) == COS_ACTIVITY_TYPE_WATCHFACE,
+                   "RIGHT-swipe inside JS eapk app pops back to watchface (indev-level)");
+    }
+
+    /* Case J (temp): relaunch the timer eapk, tap its content. Same
+     * press→release harness as the swipes above. */
+    cos_activity_back_to_watchface();
+    for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    cos_app_launch_immediately("com.cantomk6.timer");
+    for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    _hg_indev_steps = 0; _hg_indev_idx = 0;   /* 单帧 press + 立即 release（真窗口等价） */
+    _hg_indev_start_x = 120; _hg_indev_end_x = 120; _hg_indev_y = 120;
+    lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
+    for (int _k = 0; _k < 6; _k++) { lv_tick_inc(16); lv_indev_read(indev); }
+    for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
+    printf("[tap] done state=%d pressed=%d\n", (int)lv_indev_get_state(indev),
+           (int)lv_indev_get_press_moved(indev));
+    INDV_CHECK(true, "tap executed");
+
+#undef INDV_CLOSE
+#undef INDV_CHECK
+#undef INDV_SWIPE
+#undef INDV_SWIPE_N
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+    return (fail == 0) ? 0 : 1;
+}
+
+static int sim_run_home_gesture_sim(void)
+{
+    cos_watchface_instance_t *w = cos_watchface_builtin_create();
+    if (!w || !w->activity) { printf("[FAIL] watchface instance/activity not created\n"); return 1; }
+    cos_activity_replace_root(w->activity);
+    /* The SDL display driver overrides LVGL's tick source, so lv_tick_inc()
+     * is ignored and animations never advance in this headless self-test.
+     * Restore the default (lv_tick_inc-driven) tick so the swipe-panel open
+     * animations can settle to OPEN and we can assert the final state. */
+    lv_tick_set_cb(NULL);
+    lv_tick_inc(20); lv_timer_handler();
+
+    int pass = 0, fail = 0;
+#define HG_CHECK(c, m) do {                                            \
+        if (c) { pass++; printf("[OK]   %s\n", m); }               \
+        else      { fail++; printf("[FAIL] %s\n", m); }            \
+    } while (0)
+#define HG_PUMP() do { for (int _i = 0; _i < 60; _i++) { lv_tick_inc(20); lv_timer_handler(); } } while (0)
+
+    /* RIGHT swipe -> control center opens */
+    cos_watchface_builtin_test_swipe(200, 0);
+    HG_PUMP();
+    HG_CHECK(cos_control_center_is_open(), "right-swipe opens control center");
+    cos_control_center_hide();
+    lv_tick_inc(20); lv_timer_handler();
+
+    /* UP swipe -> power-off page opens (内置表盘上滑 = 关机页;
+     * 见 cos_watchface_builtin.c `_builtin_swipe_navigate`: up → 关机页,
+     * down → 通知, left → App 列表, right → 控制中心)。 */
+    cos_watchface_builtin_test_swipe(0, -200);
+    HG_PUMP();
+    HG_CHECK(cos_power_off_page_is_open(), "up-swipe opens power-off page");
+    cos_power_off_page_close();
+    lv_tick_inc(20); lv_timer_handler();
+
+    /* LEFT swipe -> app list activity entered */
+    cos_watchface_builtin_test_swipe(-200, 0);
+    HG_PUMP();
+    HG_CHECK(cos_activity_get_current() &&
+             cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_APP_LIST,
+             "left-swipe opens app list");
+
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+#undef HG_CHECK
+#undef HG_PUMP
+    return (fail == 0) ? 0 : 1;
+}
+
+static int sim_run_watchface_gesture(void)
+{
+    cos_watchface_instance_t *w = cos_watchface_builtin_create();
+    if (!w || !w->activity) {
+        printf("[FAIL] watchface instance/activity not created\n"); return 1;
+    }
+    /* Manually trigger _builtin_on_enter by replacing the root activity. */
+    cos_activity_replace_root(w->activity);
+    /* Pump one tick so any on_enter timers are registered. */
+    lv_tick_inc(20);
+    lv_timer_handler();
+
+    int pass = 0, fail = 0;
+#define WF_CHECK(cond, msg) do {                                            \
+        if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
+        else      { fail++; printf("[FAIL] %s\n", msg); }               \
+    } while (0)
+    lv_obj_t *view = cos_activity_get_view(w->activity);
+    WF_CHECK(view != NULL, "watchface view present after on_enter");
+    if (view) {
+        /* The catcher is created with lv_pct(100); its pixel size is only
+         * resolved after a layout pass. Force one so the width/height we
+         * assert below are real (otherwise a freshly created pct object
+         * reads 0/stale and the check flakes). */
+        lv_obj_update_layout(view);
+        /* The home-gesture catcher is the only full-screen, clickable
+         * child of the view. (In this fork LV_OBJ_FLAG_GESTURE_BUBBLE is
+         * set on EVERY child, so it cannot discriminate the catcher.)
+         * The view itself is not clickable, so without this catcher LVGL
+         * never produces a gesture target and every swipe is dropped.
+         * Match against the VIEW size (profile-agnostic) rather than a
+         * hardcoded 240, so the check holds on any display profile. */
+        int n_children = lv_obj_get_child_cnt(view);
+        WF_CHECK(n_children >= 3, "watchface view has at least 3 label children");
+        bool catcher_ok = false;
+        lv_coord_t vw = lv_obj_get_width(view), vh = lv_obj_get_height(view);
+        for (int i = 0; i < n_children; i++) {
+            lv_obj_t *c = lv_obj_get_child(view, i);
+            if (!c) continue;
+            if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) &&
+                lv_obj_get_width(c) >= (vw * 9) / 10 &&
+                lv_obj_get_height(c) >= (vh * 9) / 10) {
+                catcher_ok = true;
+                break;
+            }
+        }
+        WF_CHECK(catcher_ok,
+                 "home-gesture catcher present (full-screen, clickable, PRESS/RELEASE) -> left/right/up work");
+    }
+    printf("\n[summary] pass=%d fail=%d\n", pass, fail);
+#undef WF_CHECK
+    return (fail == 0) ? 0 : 1;
+}
+
+
+/* ------------------------------------------------------------------ */
+/* 场景引擎宿主能力（main.c 与场景引擎之间唯一的耦合面）               */
+/* ------------------------------------------------------------------ */
+static int _sc_call_shell_test(void)  { sim_run_shell_test(); return 0; }
+static int _sc_call_stress_test(void) { sim_run_stress_test(); return 0; }
+/* 键盘自检的返回值是内部计数而不是成败码（旧入口恒返回 0），
+ * 场景语义改为「跑完即算这一步完成」，细粒度断言仍由脚本 grep 日志。 */
+static int _sc_call_keyboard_test(void) { sim_run_keyboard_test(); return 0; }
+
+static lv_indev_t *_sc_pointer_indev(void)
+{
+    for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
+        if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER)
+            return i;
+    return NULL;
+}
+
+static int _sc_host_app_launch(const char *pkg)
+{
+    return (cos_app_launch_immediately(pkg) == COS_OK) ? 0 : 1;
+}
+
+static void _sc_host_screenshot(const char *file)
+{
+    sim_grab_ppm(file);
+}
+
+static int _sc_host_pixel(int x, int y, uint32_t *rgb)
+{
+    SDL_Renderer *r = (SDL_Renderer *)lv_sdl_window_get_renderer(lv_display_get_default());
+    if (!r || !rgb)
+        return -1;
+    uint8_t px[4] = {0, 0, 0, 0};
+    SDL_Rect rect = { x, y, 1, 1 };
+    if (SDL_RenderReadPixels(r, &rect, SDL_PIXELFORMAT_ARGB8888, px, 4) != 0)
+        return -1;
+    *rgb = ((uint32_t)px[2] << 16) | ((uint32_t)px[1] << 8) | (uint32_t)px[0];
+    return 0;
+}
+
+/* 一次真实 indev 拖滑：PRESS -> 逐帧位移 -> RELEASE（复用 _hg_indev_swipe_read_cb） */
+static int _sc_host_swipe(int x0, int y0, int x1, int y1, int px_per_frame)
+{
+    lv_indev_t *indev = _sc_pointer_indev();
+    if (!indev)
+        return -1;
+    if (px_per_frame <= 0)
+        px_per_frame = 4;
+
+    int dx = (x1 > x0) ? (x1 - x0) : (x0 - x1);
+    int dy = (y1 > y0) ? (y1 - y0) : (y0 - y1);
+    int dist = (dx > dy) ? dx : dy;
+    int steps = (dist / px_per_frame > 0) ? (dist / px_per_frame) : 1;
+
+    _hg_indev_idx = 0;
+    _hg_indev_start_x = x0; _hg_indev_end_x = x1;
+    _hg_indev_start_y = y0; _hg_indev_end_y = y1;
+    _hg_indev_y = y0;
+    _hg_indev_has_y = (dy >= dx) ? 1 : 0;
+    _hg_indev_steps = steps;
+    lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
+
+    int reads = steps + 6;
+    for (int k = 0; k < reads; k++)
+    {
+        lv_tick_inc(16);
+        lv_indev_read(indev);
+    }
+    _hg_indev_has_y = 0;
+
+    for (int k = 0; k < 20; k++)
+    {
+        lv_tick_inc(20);
+        lv_timer_handler();
+        cos_dispatch_tick();
+    }
+    return 0;
+}
+
+/* 一次真实 indev 点击：单帧 PRESS + 立即 RELEASE（Case-J 已验证的形态） */
+static int _sc_host_tap(int x, int y)
+{
+    lv_indev_t *indev = _sc_pointer_indev();
+    if (!indev)
+        return -1;
+    _hg_indev_steps = 0;
+    _hg_indev_idx = 0;
+    _hg_indev_start_x = x; _hg_indev_end_x = x;
+    _hg_indev_y = y;
+    _hg_indev_has_y = 0;
+    lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
+    for (int k = 0; k < 6; k++)
+    {
+        lv_tick_inc(16);
+        lv_indev_read(indev);
+    }
+    for (int k = 0; k < 20; k++)
+    {
+        lv_tick_inc(20);
+        lv_timer_handler();
+        cos_dispatch_tick();
+    }
+    return 0;
+}
+
+static int _sc_host_key(const char *sym)
+{
+    if (!sym || !sym[0])
+        return -1;
+    int k;
+    switch (tolower((unsigned char)sym[0]))
+    {
+        case 'c': k = SDLK_c; break;
+        case 'l': k = SDLK_l; break;
+        case 'r': k = SDLK_r; break;
+        case 'h': k = SDLK_h; break;
+        case 'w': k = SDLK_w; break;
+        case 'q': k = SDLK_ESCAPE; break;
+        default:  return -1;
+    }
+    return (_sim_dispatch_hotkey(k) == 0) ? 0 : -1;
+}
+
+/* 场景目录模式：以全新进程跑单个场景（避免跨场景状态污染） */
+static const char *g_sim_exe = NULL;
+
+static int _sc_host_run_child(const char *file)
+{
+    if (!g_sim_exe || !file)
+        return -1;
+#ifdef _WIN32
+    const char *args[4] = { g_sim_exe, "--scenario", file, NULL };
+    return (_spawnv(_P_WAIT, g_sim_exe, args) == 0) ? 0 : 1;
+#else
+    pid_t pid = fork();
+    if (pid < 0)
+        return -1;
+    if (pid == 0)
+    {
+        execl(g_sim_exe, g_sim_exe, "--scenario", file, (char *)NULL);
+        _exit(127);
+    }
+    int status = 0;
+    if (waitpid(pid, &status, 0) < 0)
+        return -1;
+    return (WIFEXITED(status) && WEXITSTATUS(status) == 0) ? 0 : 1;
+#endif
+}
+
+/* 初始化场景引擎：注入宿主能力 + 注册 call 注册表（幂等） */
+static int _sc_host_hot_reload(const char *app)
+{
+    return cos_hot_reload_now(app);
+}
+
+static void _sim_scenario_init(void)
+{
+    static int inited = 0;
+    if (inited)
+        return;
+    inited = 1;
+
+    cos_scenario_host_t host = {0};
+    host.app_launch = _sc_host_app_launch;
+    host.screenshot = _sc_host_screenshot;
+    host.pixel      = _sc_host_pixel;
+    host.swipe      = _sc_host_swipe;
+    host.tap        = _sc_host_tap;
+    host.key        = _sc_host_key;
+    host.run_child  = _sc_host_run_child;
+    host.hot_reload = _sc_host_hot_reload;
+    cos_scenario_set_host(&host);
+
+    cos_scenario_register_call("sim_run_shell_test",            _sc_call_shell_test);
+    cos_scenario_register_call("sim_run_stress_test",           _sc_call_stress_test);
+    cos_scenario_register_call("sim_run_keyboard_test",         _sc_call_keyboard_test);
+    cos_scenario_register_call("sim_run_ui_framework_test",     sim_run_ui_framework_test);
+    cos_scenario_register_call("sim_run_ui_framework_demo",     sim_run_ui_framework_demo);
+    cos_scenario_register_call("sim_run_launcher_test",         sim_run_launcher_test);
+    cos_scenario_register_call("sim_run_ui_js_test",            sim_run_ui_js_test);
+    cos_scenario_register_call("sim_run_notes_probe",           sim_run_notes_probe);
+    cos_scenario_register_call("sim_run_breach_launch",         sim_run_breach_launch);
+    cos_scenario_register_call("sim_run_breach_result",         sim_run_breach_result);
+    cos_scenario_register_call("sim_run_profmonitor_probe",     sim_run_profmonitor_probe);
+    cos_scenario_register_call("sim_run_eqsolver_test",         sim_run_eqsolver_test);
+    cos_scenario_register_call("sim_run_screen_snapshot",       sim_run_screen_snapshot);
+    cos_scenario_register_call("sim_run_pixel_probe",           sim_run_pixel_probe);
+    cos_scenario_register_call("sim_run_render_check",          sim_run_render_check);
+    cos_scenario_register_call("sim_run_watchface_gesture",     sim_run_watchface_gesture);
+    cos_scenario_register_call("sim_run_home_gesture_sim",      sim_run_home_gesture_sim);
+    cos_scenario_register_call("sim_run_home_gesture_indev",    sim_run_home_gesture_indev);
+    cos_scenario_register_call("sim_run_cards_page",            sim_run_cards_page);
+    cos_scenario_register_call("sim_run_cards_api",             sim_run_cards_api);
+    cos_scenario_register_call("sim_run_alarm_test",            sim_run_alarm_test);
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+    cos_scenario_register_call("sim_run_audit_probe",           sim_run_audit_probe);
+#endif
+}
+
+/* 旧 --xxx 入口 → call 注册表名字（过渡期保留，M2 完成后可删） */
+static const char *_sim_legacy_flag_call(const char *flag)
+{
+    static const struct { const char *flag; const char *fn; } k_map[] = {
+        { "--shell-test",             "sim_run_shell_test" },
+        { "--stress-test",            "sim_run_stress_test" },
+        { "--keyboard-test",          "sim_run_keyboard_test" },
+        { "--ui-framework-test",      "sim_run_ui_framework_test" },
+        { "--ui-framework-demo",      "sim_run_ui_framework_demo" },
+        { "--launcher-test",          "sim_run_launcher_test" },
+        { "--ui-js-test",             "sim_run_ui_js_test" },
+        { "--notes-probe",            "sim_run_notes_probe" },
+        { "--breach-launch",          "sim_run_breach_launch" },
+        { "--breach-result",          "sim_run_breach_result" },
+        { "--profmonitor-probe",      "sim_run_profmonitor_probe" },
+        { "--eqsolver-test",          "sim_run_eqsolver_test" },
+        { "--screen-snap",            "sim_run_screen_snapshot" },
+        { "--pixel-probe",            "sim_run_pixel_probe" },
+        { "--render-check",           "sim_run_render_check" },
+        { "--watchface-gesture-test", "sim_run_watchface_gesture" },
+        { "--home-gesture-sim-test",  "sim_run_home_gesture_sim" },
+        { "--home-gesture-indev-test","sim_run_home_gesture_indev" },
+        { "--cards-page-test",        "sim_run_cards_page" },
+        { "--cards-api-test",         "sim_run_cards_api" },
+        { "--alarm-test",             "sim_run_alarm_test" },
+#if defined(COS_SIMULATOR) && defined(COS_OBJ_AUDIT)
+        { "--audit-probe",            "sim_run_audit_probe" },
+#endif
+    };
+    for (size_t i = 0; i < sizeof(k_map) / sizeof(k_map[0]); i++)
+        if (strcmp(flag, k_map[i].flag) == 0)
+            return k_map[i].fn;
+    return NULL;
+}
+
 int main(int argc, char *argv[])
 {
+    g_sim_exe = argv[0];
     printf("CantoMk6OS Desktop Simulator\n");
     printf("=========================\n\n");
 
@@ -2103,746 +3031,35 @@ int main(int argc, char *argv[])
         _sim_boot_until_root();
     }
 
-    /* Shell: optional self-test mode (headless, exits after running commands) */
-    if (argc > 1 && strcmp(argv[1], "--shell-test") == 0)
+    /* ── 场景驱动（支柱 2）：--scenario <file|dir> ─────────────────────
+     * 场景是数据（scenarios/*.json），这里只做分发；新增测试不再需要
+     * 在 main.c 里加一个 --xxx 分支。 */
+    if (argc > 2 && strcmp(argv[1], "--scenario") == 0)
     {
-        sim_run_shell_test();
-        return 0;
+        _sim_scenario_init();
+        size_t n = strlen(argv[2]);
+        int is_dir = !(n >= 5 && strcmp(argv[2] + n - 5, ".json") == 0);
+        return is_dir ? cos_scenario_run_dir(argv[2])
+                      : cos_scenario_run_file(argv[2]);
     }
 
-    /* Shell: stress mode (headless lifecycle hammering to catch crashes) */
-    if (argc > 1 && strcmp(argv[1], "--stress-test") == 0)
+    /* ── 旧 --xxx 入口（过渡期保留）：统一走 call 注册表 ─────────────
+     * 与场景里的 {"action":"call","fn":"..."} 完全同一条路径。 */
+    if (argc > 1)
     {
-        sim_run_stress_test();
-        return 0;
-    }
-
-    /* Shell: keyboard self-test (headless EN/ZH IME exercise) */
-    if (argc > 1 && strcmp(argv[1], "--keyboard-test") == 0)
-    {
-        sim_run_keyboard_test();
-        return 0;
-    }
-
-    /* UI Framework self-test (adaptive layout system across 4 profiles) */
-    if (argc > 1 && strcmp(argv[1], "--ui-framework-test") == 0)
-    {
-        int rc = sim_run_ui_framework_test();
-        return rc;
-    }
-
-    /* UI Framework rendering-layer demo (P8): build adaptive Home on the 4
-     * profiles, drive a flick, assert items stay inside the safe area. */
-    if (argc > 1 && strcmp(argv[1], "--ui-framework-demo") == 0)
-    {
-        int rc = sim_run_ui_framework_demo();
-        return rc;
-    }
-
-    /* Launcher migration test: build the REAL Launcher Home (real Plugin
-     * Manager app list) on the 4 profiles, assert shape-agnostic +
-     * overflow/occlusion/hit-area correct via resolved geometry. */
-    if (argc > 1 && strcmp(argv[1], "--launcher-test") == 0)
-    {
-        int rc = sim_run_launcher_test();
-        return rc;
-    }
-
-    /* UI-JS bridge self-test: drive the cos.ui.* JerryScript bridge across
-     * all 4 profiles from an in-memory JS program (Route A verification). */
-    if (argc > 1 && strcmp(argv[1], "--ui-js-test") == 0)
-    {
-        int rc = sim_run_ui_js_test();
-        return rc;
-    }
-
-    if (argc > 1 && strcmp(argv[1], "--notes-probe") == 0)
-    {
-        int rc = sim_run_notes_probe();
-        return rc;
-    }
-
-    /* Breach Protocol app probe (SDL dummy): boot + structure */
-    if (argc > 1 && strcmp(argv[1], "--breach-launch") == 0)
-    {
-        int rc = sim_run_breach_launch();
-        return rc;
-    }
-
-    /* Breach Protocol Result-page probe (SDL dummy): natural 60s timeout -> Result overlay */
-    if (argc > 1 && strcmp(argv[1], "--breach-result") == 0)
-    {
-        int rc = sim_run_breach_result();
-        return rc;
-    }
-
-    /* ProfMonitor probe (issue #3): native app launch + freertos-shim sampling */
-    if (argc > 1 && strcmp(argv[1], "--profmonitor-probe") == 0)
-    {
-        int rc = sim_run_profmonitor_probe();
-        return rc;
-    }
-
-    /* EqSolver probe (issue #3): cos_eqsolve() formatting/accuracy battery */
-    if (argc > 1 && strcmp(argv[1], "--eqsolver-test") == 0)
-    {
-        int rc = sim_run_eqsolver_test();
-        return rc;
-    }
-
-    /* Real-screen snapshot (watchface + app page + control center) for
-     * visual rendering diagnosis the user can see. */
-    if (argc > 1 && strcmp(argv[1], "--screen-snap") == 0)
-    {
-        int rc = sim_run_screen_snapshot();
-        return rc;
-    }
-
-    /* Round 4 diagnostic: read the ACTUAL SDL texture and print per-row
-     * luminance to expose the reported top-black/bottom-white split. */
-    if (argc > 1 && strcmp(argv[1], "--pixel-probe") == 0)
-    {
-        int rc = sim_run_pixel_probe();
-        return rc;
-    }
-
-    /* Render-check: dump the real presented pixels (incl. overlays) to PPM. */
-    if (argc > 1 && strcmp(argv[1], "--render-check") == 0)
-    {
-        int rc = sim_run_render_check();
-        return rc;
-    }
-
-    /* Watchface home-gesture catcher regression: the built-in watchface installs
-     * a full-screen, CLICKABLE catcher layer that receives LV_EVENT_PRESSED /
-     * LV_EVENT_RELEASED (the same press-drag path the swipe panels use) and
-     * derives the swipe direction from the press/release point delta. This fork's
-     * LV_EVENT_GESTURE is NOT reliably delivered to a full-screen catcher, so the
-     * earlier GESTURE_BUBBLE approach silently dropped central-area swipes. The
-     * catcher must therefore be CLICKABLE, full-screen, and NOT gesture-bubbling.
-     * The actual left/right/up routing is asserted by --home-gesture-sim-test. */
-    if (argc > 1 && strcmp(argv[1], "--watchface-gesture-test") == 0)
-    {
-        cos_watchface_instance_t *w = cos_watchface_builtin_create();
-        if (!w || !w->activity) {
-            printf("[FAIL] watchface instance/activity not created\n"); return 1;
-        }
-        /* Manually trigger _builtin_on_enter by replacing the root activity. */
-        cos_activity_replace_root(w->activity);
-        /* Pump one tick so any on_enter timers are registered. */
-        lv_tick_inc(20);
-        lv_timer_handler();
-
-        int pass = 0, fail = 0;
-#define WF_CHECK(cond, msg) do {                                            \
-            if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
-            else      { fail++; printf("[FAIL] %s\n", msg); }               \
-        } while (0)
-        lv_obj_t *view = cos_activity_get_view(w->activity);
-        WF_CHECK(view != NULL, "watchface view present after on_enter");
-        if (view) {
-            /* The catcher is created with lv_pct(100); its pixel size is only
-             * resolved after a layout pass. Force one so the width/height we
-             * assert below are real (otherwise a freshly created pct object
-             * reads 0/stale and the check flakes). */
-            lv_obj_update_layout(view);
-            /* The home-gesture catcher is the only full-screen, clickable
-             * child of the view. (In this fork LV_OBJ_FLAG_GESTURE_BUBBLE is
-             * set on EVERY child, so it cannot discriminate the catcher.)
-             * The view itself is not clickable, so without this catcher LVGL
-             * never produces a gesture target and every swipe is dropped.
-             * Match against the VIEW size (profile-agnostic) rather than a
-             * hardcoded 240, so the check holds on any display profile. */
-            int n_children = lv_obj_get_child_cnt(view);
-            WF_CHECK(n_children >= 3, "watchface view has at least 3 label children");
-            bool catcher_ok = false;
-            lv_coord_t vw = lv_obj_get_width(view), vh = lv_obj_get_height(view);
-            for (int i = 0; i < n_children; i++) {
-                lv_obj_t *c = lv_obj_get_child(view, i);
-                if (!c) continue;
-                if (lv_obj_has_flag(c, LV_OBJ_FLAG_CLICKABLE) &&
-                    lv_obj_get_width(c) >= (vw * 9) / 10 &&
-                    lv_obj_get_height(c) >= (vh * 9) / 10) {
-                    catcher_ok = true;
-                    break;
-                }
-            }
-            WF_CHECK(catcher_ok,
-                     "home-gesture catcher present (full-screen, clickable, PRESS/RELEASE) -> left/right/up work");
-        }
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-#undef WF_CHECK
-        return (fail == 0) ? 0 : 1;
-    }
-
-    /* Home swipe-navigation regression: the home-gesture catcher now uses
-     * PRESS/RELEASE (not the unreliable LV_EVENT_GESTURE). Drive the
-     * navigation logic with synthetic drag vectors and assert each direction
-     * routes to the right destination. LEFT has no edge swipe panel, so this
-     * is the only thing that opens the app list — it MUST work from anywhere. */
-    if (argc > 1 && strcmp(argv[1], "--home-gesture-sim-test") == 0)
-    {
-        cos_watchface_instance_t *w = cos_watchface_builtin_create();
-        if (!w || !w->activity) { printf("[FAIL] watchface instance/activity not created\n"); return 1; }
-        cos_activity_replace_root(w->activity);
-        /* The SDL display driver overrides LVGL's tick source, so lv_tick_inc()
-         * is ignored and animations never advance in this headless self-test.
-         * Restore the default (lv_tick_inc-driven) tick so the swipe-panel open
-         * animations can settle to OPEN and we can assert the final state. */
-        lv_tick_set_cb(NULL);
-        lv_tick_inc(20); lv_timer_handler();
-
-        int pass = 0, fail = 0;
-#define HG_CHECK(c, m) do {                                            \
-            if (c) { pass++; printf("[OK]   %s\n", m); }               \
-            else      { fail++; printf("[FAIL] %s\n", m); }            \
-        } while (0)
-#define HG_PUMP() do { for (int _i = 0; _i < 60; _i++) { lv_tick_inc(20); lv_timer_handler(); } } while (0)
-
-        /* RIGHT swipe -> control center opens */
-        cos_watchface_builtin_test_swipe(200, 0);
-        HG_PUMP();
-        HG_CHECK(cos_control_center_is_open(), "right-swipe opens control center");
-        cos_control_center_hide();
-        lv_tick_inc(20); lv_timer_handler();
-
-        /* UP swipe -> power-off page opens (内置表盘上滑 = 关机页;
-         * 见 cos_watchface_builtin.c `_builtin_swipe_navigate`: up → 关机页,
-         * down → 通知, left → App 列表, right → 控制中心)。 */
-        cos_watchface_builtin_test_swipe(0, -200);
-        HG_PUMP();
-        HG_CHECK(cos_power_off_page_is_open(), "up-swipe opens power-off page");
-        cos_power_off_page_close();
-        lv_tick_inc(20); lv_timer_handler();
-
-        /* LEFT swipe -> app list activity entered */
-        cos_watchface_builtin_test_swipe(-200, 0);
-        HG_PUMP();
-        HG_CHECK(cos_activity_get_current() &&
-                 cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_APP_LIST,
-                 "left-swipe opens app list");
-
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-#undef HG_CHECK
-#undef HG_PUMP
-        return (fail == 0) ? 0 : 1;
-    }
-
-    /* indev-driven home swipe reproduction: feed a REAL right-swipe through the
-     * LVGL pointer indev (PRESS -> drag -> RELEASE) and assert the control
-     * center actually opens. This catches event-delivery regressions that the
-     * direct cos_watchface_builtin_test_swipe() hook cannot surface. */
-    if (argc > 1 && strcmp(argv[1], "--home-gesture-indev-test") == 0)
-    {
-        cos_watchface_instance_t *w = cos_watchface_builtin_create();
-        if (!w || !w->activity) { printf("[FAIL] watchface instance/activity not created\n"); return 1; }
-        cos_activity_replace_root(w->activity);
-        lv_tick_set_cb(NULL);
-        /* Let the watch face lay out (catcher full-screen) before swiping. */
-        for (int _k = 0; _k < 12; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-
-        lv_indev_t *indev = NULL;
-        for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-            if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) { indev = i; break; }
-        if (!indev) { printf("[FAIL] no pointer indev found\n"); return 1; }
-
-        cos_control_center_t *cc = cos_control_center_get_instance();
-        if (!cc || !cc->swipe_panel) { printf("[FAIL] control center instance/panel missing\n"); return 1; }
-
-        int pass = 0, fail = 0;
-#define INDV_CHECK(c, m) do {                                            \
-            if (c) { pass++; printf("[OK]   %s\n", m); }                \
-            else      { fail++; printf("[FAIL] %s\n", m); }             \
-        } while (0)
-
-        /* Helper: close the panel if open, then settle. */
-#define INDV_CLOSE() do {                                                \
-            cos_slide_widget_state_t _s = cos_slide_widget_get_state(cc->swipe_panel->sw); \
-            if (_s == COS_SLIDE_WIDGET_STATE_OPEN) {                    \
-                cos_swipe_panel_pull_back(cc->swipe_panel);             \
-                for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-            }                                                            \
-        } while (0)
-
-        /* Helper: drive one real swipe through lv_indev_read (PRESS -> drag ->
-         * RELEASE), then settle animations. cos_dispatch_tick() runs the
-         * deferred activity-cleanup queue (the real main loop does this) so the
-         * app-list -> watchface destroy path is actually exercised. */
-/* `px` = per-frame travel in pixels. Real mice deliver 1-4 px per frame; use
-         * 4 px so LVGL's 10 px scroll threshold is crossed mid-gesture exactly as
-         * it is in the real window. */
-#define INDV_SWIPE_N(sx, ex, px) do {                                    \
-            int _dist = ((ex) > (sx)) ? ((ex) - (sx)) : ((sx) - (ex));   \
-            _hg_indev_steps = (_dist / (px) > 0) ? (_dist / (px)) : 1;   \
-            _hg_indev_idx = 0; _hg_indev_start_x = (sx); _hg_indev_end_x = (ex); \
-            lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);        \
-            int _reads = _hg_indev_steps + 6;                            \
-            for (int _k = 0; _k < _reads; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
-            for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-        } while (0)
-#define INDV_SWIPE(sx, ex) INDV_SWIPE_N(sx, ex, 4)
-/* 垂直 swipe（上下滑退出验证）：x 固定 120，y 插值 4px/帧 */
-#define INDV_SWIPE_V(sy, ey) do {                                        \
-            int _dist = ((ey) > (sy)) ? ((ey) - (sy)) : ((sy) - (ey));   \
-            _hg_indev_steps = (_dist / 4 > 0) ? (_dist / 4) : 1;         \
-            _hg_indev_idx = 0; _hg_indev_has_y = 1;                      \
-            _hg_indev_start_y = (sy); _hg_indev_end_y = (ey);            \
-            _hg_indev_start_x = 120; _hg_indev_end_x = 120; _hg_indev_y = 120; \
-            lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);        \
-            int _reads = _hg_indev_steps + 6;                            \
-            for (int _k = 0; _k < _reads; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
-            for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-            _hg_indev_has_y = 0;                                         \
-        } while (0)
-
-        /* Case A: right-swipe from the LEFT edge (the natural control-bar pull). */
-        INDV_CLOSE();
-        /* Left-edge swipe: start at x=60 so the press lands on the home
-         * catcher (the closed control center hides its 50px touch strip). */
-        INDV_SWIPE(60, 235);
-        INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
-                   "left-edge right-swipe opens control center (REAL event path)");
-
-        /* Case B: right-swipe from the CENTER (catcher handles it). */
-        INDV_CLOSE();
-        INDV_SWIPE(130, 235);
-        INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
-                   "center right-swipe opens control center (REAL event path)");
-
-        /* Case C: left-swipe from the CENTER (user reports this WORKS in the
-         * real window -> opens the app list). Used to confirm the indev harness
-         * actually delivers events to the catcher at all. */
-        INDV_CLOSE();  /* Case B left the control center OPEN; close it first
-                        * or this press lands on the CC panel, not the catcher. */
-        INDV_SWIPE(130, 20);
-        INDV_CHECK(cos_activity_get_current() &&
-                   cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_APP_LIST,
-                   "center left-swipe opens app list (REAL event path)");
-
-        /* Case D: RIGHT-swipe on the APP page (now open from Case C) must pop
-         * back to the watchface. Exercises the REAL exit path of the current
-         * app-list page (built-in bubble_grid) — 退出手势 = 右滑
-         * (cos_activity.c `_indev_swipe_back_cb` 仅接受 LV_DIR_RIGHT)。 */
-        INDV_SWIPE(20, 235);
-        INDV_CHECK(cos_activity_get_current() &&
-                   cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE,
-                   "app-page RIGHT-swipe exits back to watchface (REAL event path)");
-
-        /* Case E: a SLOW swipe must NOT be hijacked by the long-press handler.
-         * LVGL fires LV_EVENT_LONG_PRESSED on elapsed time alone (400 ms) and
-         * never cancels it when the finger moves, so a deliberate 1-2 px/frame
-         * swipe used to open the watchface list mid-gesture and swallow the rest
-         * of the gesture. That is why the control center "randomly" refused to
-         * open and why a slow left-swipe landed on a page that would not exit.
-         * 2 px/frame over 225 px = ~112 samples = ~1.8 s of press: far past the
-         * long-press threshold. */
-        INDV_CLOSE();
-        INDV_SWIPE_N(10, 235, 2);
-        INDV_CHECK(cos_activity_get_current() &&
-                   cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE,
-                   "SLOW swipe does not open the watchface list (long-press needs to be stationary)");
-        INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
-                   "SLOW right-swipe still opens control center");
-
-        /* Case F: a stationary long press MUST still open the watchface list
-         * (the fix must not break press-and-hold to change watchface). */
-        INDV_CLOSE();
-        /* Hold still for ~1.2 s. Use a huge step count with a 1 px span so every
-         * sample lands on the same integer coordinate and stays in the PRESSED
-         * branch — note lv_timer_handler() ALSO drives the indev read timer, so
-         * the sample index advances faster than this loop and must not be allowed
-         * to run past `steps` (that would emit a spurious RELEASED). */
-        _hg_indev_steps = 100000;
-        _hg_indev_idx = 0; _hg_indev_start_x = 120; _hg_indev_end_x = 121;
-        lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
-        for (int _k = 0; _k < 60; _k++) {
-            lv_tick_inc(20);
-            lv_indev_read(indev);         /* must be explicit: lv_timer_handler() does not drive this read_cb */
-            lv_timer_handler();
-        }
-        _hg_indev_idx = 100001;           /* force RELEASED */
-        lv_tick_inc(20); lv_indev_read(indev);
-        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        INDV_CHECK(cos_activity_get_current() &&
-                   cos_activity_get_type(cos_activity_get_current()) == COS_ACTIVITY_TYPE_WATCHFACE_LIST,
-                   "stationary long-press still opens the watchface list");
-        cos_activity_back_to_watchface();
-        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-
-        /* Case G: the 'C' hotkey path. Exercises exactly what the SDL key handler
-         * calls, so the keyboard shortcut is proven to work rather than merely
-         * proven to compile. It must open the panel, and toggle it shut again. */
-        INDV_CLOSE();
-        cos_control_center_show();
-        cos_control_panel_slide_change();
-        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) == COS_SLIDE_WIDGET_STATE_OPEN,
-                   "hotkey 'C' path opens control center");
-        cos_control_center_show();
-        cos_control_panel_slide_change();
-        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        INDV_CHECK(cos_slide_widget_get_state(cc->swipe_panel->sw) != COS_SLIDE_WIDGET_STATE_OPEN,
-                   "hotkey 'C' path closes control center again");
-
-        /* Case H: WOS framework — open the demo app, then LEFT-swipe must
-         * close it (App Manager swipe-back). Validates the new framework's
-         * gesture routing AND the deferred cleanup (state returns to IDLE). */
-        INDV_CLOSE();
-        wos_app_manager_open("demo");
-        for (int _k = 0; _k < 40; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        INDV_CHECK(wos_app_manager_get_state() == WOS_APP_STATE_ACTIVE,
-                   "wos open('demo') reaches ACTIVE");
-        INDV_SWIPE_V(200, 60);   /* UP-swipe across the app page (退出手势=上下滑) */
-        INDV_CHECK(wos_app_manager_get_state() == WOS_APP_STATE_IDLE,
-                   "wos UP-swipe closes the app (deferred cleanup -> IDLE)");
-
-        /* Case I: REAL JerryScript eapk app (com.cantomk6.timer) launched via
-         * the activity framework. RIGHT-swipe anywhere on the page must back
-         * out to the watchface. This exercises the _indev_swipe_back_cb path
-         * (退出手势 = 右滑)。*/
-        INDV_CLOSE();
-        cos_activity_back_to_watchface();
-        for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        bool jsapp_ok = (cos_app_launch_immediately("com.cantomk6.timer") == COS_OK);
-        INDV_CHECK(jsapp_ok, "launch 'com.cantomk6.timer' (eapk)");
-        if (jsapp_ok) {
-            /* Let the activity enter + spm_app_run + JS main.js execute + layout. */
-            for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-            cos_activity_t *cur_a = cos_activity_get_current();
-            INDV_CHECK(cur_a && cos_activity_get_type(cur_a) == COS_ACTIVITY_TYPE_APP,
-                       "JS eapk app is the current activity");
-            /* 左滑不再退出（退出手势 = 右滑） */
-            INDV_SWIPE(120, 20);
-            cos_activity_t *after_a = cos_activity_get_current();
-            INDV_CHECK(after_a && cos_activity_get_type(after_a) == COS_ACTIVITY_TYPE_APP,
-                       "left-swipe inside JS eapk app does NOT exit (exit gesture = right)");
-            /* Drive a RIGHT-swipe from the CENTER of the screen — lands on
-             * app content (a JS-created lv.obj), reproducing the real-window
-             * gesture path. */
-            INDV_SWIPE(20, 235);
-            after_a = cos_activity_get_current();
-            INDV_CHECK(after_a && cos_activity_get_type(after_a) == COS_ACTIVITY_TYPE_WATCHFACE,
-                       "RIGHT-swipe inside JS eapk app pops back to watchface (indev-level)");
-        }
-
-        /* Case J (temp): relaunch the timer eapk, tap its content. Same
-         * press→release harness as the swipes above. */
-        cos_activity_back_to_watchface();
-        for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        cos_app_launch_immediately("com.cantomk6.timer");
-        for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        _hg_indev_steps = 0; _hg_indev_idx = 0;   /* 单帧 press + 立即 release（真窗口等价） */
-        _hg_indev_start_x = 120; _hg_indev_end_x = 120; _hg_indev_y = 120;
-        lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);
-        for (int _k = 0; _k < 6; _k++) { lv_tick_inc(16); lv_indev_read(indev); }
-        for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        printf("[tap] done state=%d pressed=%d\n", (int)lv_indev_get_state(indev),
-               (int)lv_indev_get_press_moved(indev));
-        INDV_CHECK(true, "tap executed");
-
-#undef INDV_CLOSE
-#undef INDV_CHECK
-#undef INDV_SWIPE
-#undef INDV_SWIPE_N
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-        return (fail == 0) ? 0 : 1;
-    }
-
-    /* Cards-page regression: the small-cards overlay must be created with
-     * 3+ seeded cards (activity, heart, battery) and be registered with the
-     * chrome manager. The watchface must call cos_cards_page_show() so the
-     * up-swipe touch strip is enabled at runtime. */
-    if (argc > 1 && strcmp(argv[1], "--cards-page-test") == 0)
-    {
-        /* Includes below the test function definition; pull them in here. */
-#include "framework/chrome/cos_chrome_manager.h"
-        /* The simulator already booted through cos_core, which calls
-         * cos_cards_page_init() and registers the overlay. Just verify. */
-        int pass = 0, fail = 0;
-#define CP_CHECK(cond, msg) do {                                            \
-            if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
-            else      { fail++; printf("[FAIL] %s\n", msg); }               \
-        } while (0)
-
-        cos_cards_page_t *cp = cos_cards_page_get_instance();
-        CP_CHECK(cp != NULL, "cards page instance created during boot");
-        if (cp)
+        const char *fn = _sim_legacy_flag_call(argv[1]);
+        if (fn)
         {
-            CP_CHECK(cp->swipe_panel != NULL, "cards page has a swipe panel");
-            CP_CHECK(cp->cards != NULL, "cards page has a card container");
-            CP_CHECK(cp->card_count == 0, "cards page boots with NO seed cards (deleted; re-added via apps)");
-            CP_CHECK(cp->header != NULL, "cards page has a header");
-            CP_CHECK(cp->header_time != NULL && cp->header_date != NULL, "header has time + date labels");
-            /* Verify the cards container has children matching card_count. */
-            if (cp->cards)
-            {
-                uint32_t n = lv_obj_get_child_cnt(cp->cards);
-                /* header + 0 cards = 1 child expected now (seeds removed) */
-                CP_CHECK((int)n >= (int)cp->card_count,
-                         "card container has child count >= card_count");
-            }
+            _sim_scenario_init();
+            cos_scenario_call_fn f = cos_scenario_find_call(fn);
+            return f ? f() : 1;
         }
-        /* Verify the cards page is registered with the chrome manager.
-         * We can't directly query the registered list (private), but we
-         * CAN trigger an open/close cycle and observe that the overlay
-         * descriptor is non-NULL. */
-        const cos_chrome_overlay_t *od = cos_cards_page_get_overlay_descriptor();
-        CP_CHECK(od != NULL && od->name && strcmp(od->name, "cards_page") == 0,
-                 "cards page chrome overlay descriptor registered");
-        /* Verify the touch strip is enabled after a show() call. */
-        cos_cards_page_show();
-        if (cp && cp->swipe_panel && cp->swipe_panel->sw)
-        {
-            lv_obj_t *to = cos_slide_widget_get_touch_obj(cp->swipe_panel->sw);
-            CP_CHECK(to && !lv_obj_has_flag(to, LV_OBJ_FLAG_HIDDEN),
-                     "cards page touch strip visible after show()");
-        }
-        cos_cards_page_hide();
-        if (cp && cp->swipe_panel && cp->swipe_panel->sw)
-        {
-            lv_obj_t *to = cos_slide_widget_get_touch_obj(cp->swipe_panel->sw);
-            CP_CHECK(to && lv_obj_has_flag(to, LV_OBJ_FLAG_HIDDEN),
-                     "cards page touch strip hidden after hide()");
-        }
-
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-#undef CP_CHECK
-        return (fail == 0) ? 0 : 1;
     }
 
-    /* Cards-page app-facing registration API: apps register/unregister
-     * cards through cos_cards_page_register_card(). Verify a registered card
-     * appears in the container, unregister removes it, and re-registering the
-     * same id does not grow the count (de-dup). */
-    if (argc > 1 && strcmp(argv[1], "--cards-api-test") == 0)
-    {
-        int pass = 0, fail = 0;
-#define API_CHECK(cond, msg) do {                                            \
-            if (cond) { pass++; printf("[OK]   %s\n", msg); }               \
-            else      { fail++; printf("[FAIL] %s\n", msg); }               \
-        } while (0)
 
-        cos_cards_page_t *cp = cos_cards_page_get_instance();
-        API_CHECK(cp != NULL, "cards page instance present");
-        int base = cp ? (int)cp->card_count : 0;
-        uint32_t base_children = (cp && cp->cards) ? lv_obj_get_child_cnt(cp->cards) : 0;
-
-        cos_card_handle_t h = cos_cards_page_register_card(&(cos_card_desc_t){
-            .id = "app_test", .title = "AppCard", .accent = lv_color_hex(0x3355AA),
-            .priority = 5, .build = NULL, .click = NULL, .user_data = NULL });
-        API_CHECK(h != NULL, "register_card returns a non-NULL handle");
-        API_CHECK(cp && (int)cp->card_count == base + 1, "card_count incremented after register");
-        if (cp && cp->cards)
-        {
-            uint32_t n = lv_obj_get_child_cnt(cp->cards);
-            API_CHECK(n == base_children + 1, "container child count grew by 1 after register");
-        }
-
-        cos_cards_page_unregister_card(h);
-        API_CHECK(cp && (int)cp->card_count == base, "card_count restored after unregister");
-        if (cp && cp->cards)
-        {
-            uint32_t n = lv_obj_get_child_cnt(cp->cards);
-            API_CHECK(n == base_children, "container child count restored after unregister");
-        }
-
-        /* De-dup: re-registering the same id replaces, count unchanged. */
-        cos_card_handle_t h1 = cos_cards_page_register_card(&(cos_card_desc_t){
-            .id = "app_test", .title = "AppCard2", .accent = lv_color_hex(0x5533AA),
-            .priority = 5, .build = NULL, .click = NULL, .user_data = NULL });
-        API_CHECK(h1 != NULL, "re-register same id succeeds");
-        API_CHECK(cp && (int)cp->card_count == base + 1, "re-register same id does not grow count");
-        cos_cards_page_unregister_card(h1);
-        API_CHECK(cp && (int)cp->card_count == base, "card_count restored after re-register+unregister");
-
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-#undef API_CHECK
-        return (fail == 0) ? 0 : 1;
-    }
-
-    /* Alarm app (JS eapk, com.cantomk6.alarm) headless state-machine test.
-     *
-     * The app is an English MULTI-alarm manager:
-     *   HOME  : scrollable list (rows "HH:MM" + "ON"/"OFF" toggle + days/repeat),
-     *           empty state "No alarms" / "Tap + to add", "+" opens the wizard.
-     *   EDIT  : 4-step wizard TIME -> WEEKDAYS -> REPEAT -> NOTE with a
-     *           CANCEL/NEXT/BACK/SAVE nav row.
-     *   RING  : full-screen overlay with an "ALARM" title, a big "HH:MM" label
-     *           and OFF / SNOOZE buttons.
-     * Data lives in the app-scoped config.json under the STRING key "alarms"
-     * (a JSON array); _alarm_write_alarms() writes exactly that.
-     *
-     * The probe launches with a written config, asserts the UI via label text /
-     * visibility, drives a few real taps through the pointer indev, and forces
-     * the ring deterministically with a swapped-in FAKE clock. */
-    if (argc > 1 && strcmp(argv[1], "--alarm-test") == 0)
-    {
-        int pass = 0, fail = 0;
-#define ALM_CHECK(c, m) do {                                            \
-            if (c) { pass++; printf("[OK]   %s\n", m); }               \
-            else      { fail++; printf("[FAIL] %s\n", m); }            \
-        } while (0)
-
-        /* helpers used: _alarm_find_label / _alarm_write_alarms /
-         * _alarm_fake_dt / _alarm_fake_ops (all file-scope above) */
-        cos_dev_time_t *_td = cos_dev_time_get_instance();
-        const cos_dev_time_ops_t *_saved_ops = _td->ops;
-
-        /* --- settle the LVGL tick so timers/animations actually advance --- */
-        lv_tick_set_cb(NULL);
-        for (int _k = 0; _k < 12; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-
-        /* find the pointer indev for tap injection */
-        lv_indev_t *indev = NULL;
-        for (lv_indev_t *i = lv_indev_get_next(NULL); i; i = lv_indev_get_next(i))
-            if (lv_indev_get_type(i) == LV_INDEV_TYPE_POINTER) { indev = i; break; }
-        ALM_CHECK(indev != NULL, "pointer indev present");
-        if (!indev)
-        {
-            printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-            return 1;
-        }
-
-        /* tap = single-frame press + immediate release (Case-J proven pattern) */
-#define ALM_TAP(px, py) do {                                            \
-            _hg_indev_steps = 0; _hg_indev_idx = 0;                     \
-            _hg_indev_start_x = (px); _hg_indev_end_x = (px); _hg_indev_y = (py); \
-            lv_indev_set_read_cb(indev, _hg_indev_swipe_read_cb);       \
-            for (int _k = 0; _k < 6; _k++) { lv_tick_inc(16); lv_indev_read(indev); } \
-            for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-        } while (0)
-
-        /* pump N milliseconds of virtual time, running timers + dispatcher */
-#define ALM_PUMP(ms) do {                                               \
-            int _n = (ms) / 20;                                         \
-            for (int _k = 0; _k < _n; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-        } while (0)
-
-        /* restart helper: pop back to watchface, settle deferred cleanup, relaunch */
-#define ALM_RELAUNCH() do {                                             \
-            cos_activity_back_to_watchface();                           \
-            for (int _k = 0; _k < 30; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-            ALM_CHECK(cos_app_launch_immediately("com.cantomk6.alarm") == COS_OK, "relaunch com.cantomk6.alarm"); \
-            for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); } \
-            view = cos_activity_get_view(cos_activity_get_current());  \
-            ALM_CHECK(view != NULL, "relaunched activity view present"); \
-        } while (0)
-
-        /* The time service (cos_time_get) re-anchors to the RTC/fake device at
-         * most once per 1000 ms and otherwise interpolates from its last anchor.
-         * After swapping in the fake clock we must therefore pump >1 s so the
-         * next cos_time_get() call (app checkDue runs every 1000 ms) re-anchors
-         * to the fake datetime — otherwise the ring fires late or against a
-         * stale anchor. ALM_SET_FAKE forces that re-anchoring. */
-#define ALM_SET_FAKE(hh, mm) do {                                       \
-            _alarm_fake_dt.hour = (hh); _alarm_fake_dt.min = (mm);      \
-            _alarm_fake_dt.sec = 0; _alarm_fake_dt.ms = 0;              \
-            ALM_PUMP(2200);   /* >= 2 re-anchor windows */              \
-        } while (0)
-
-        lv_obj_t *view = NULL;
-        printf("=== Alarm app headless test ===\n");
-
-        /* [1] empty state: no alarms -> "No alarms" + "Tap + to add" visible */
-        _alarm_write_alarms("[]");
-        ALM_CHECK(cos_app_launch_immediately("com.cantomk6.alarm") == COS_OK, "launch com.cantomk6.alarm");
-        for (int _k = 0; _k < 80; _k++) { lv_tick_inc(20); lv_timer_handler(); cos_dispatch_tick(); }
-        view = cos_activity_get_view(cos_activity_get_current());
-        ALM_CHECK(view != NULL, "activity view present");
-        {
-            lv_obj_t *ttl = _alarm_find_label(view, "No alarms");
-            lv_obj_t *sub = _alarm_find_label(view, "Tap + to add");
-            ALM_CHECK(ttl && !lv_obj_has_flag(ttl, LV_OBJ_FLAG_HIDDEN), "empty state: 'No alarms' visible");
-            ALM_CHECK(sub && !lv_obj_has_flag(sub, LV_OBJ_FLAG_HIDDEN), "empty state: 'Tap + to add' visible");
-        }
-
-        /* [2] one alarm (07:30, ON, daily) -> list row time + ON toggle */
-        _alarm_write_alarms("[{\"id\":0,\"h\":7,\"m\":30,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
-        ALM_RELAUNCH();
-        {
-            lv_obj_t *t = _alarm_find_label(view, "07:30");
-            lv_obj_t *on = _alarm_find_label(view, "ON");
-            lv_obj_t *e = _alarm_find_label(view, "No alarms");
-            ALM_CHECK(t && !lv_obj_has_flag(t, LV_OBJ_FLAG_HIDDEN), "list row shows alarm time 07:30");
-            ALM_CHECK(on != NULL, "list row toggle shows ON");
-            ALM_CHECK(e && lv_obj_has_flag(e, LV_OBJ_FLAG_HIDDEN), "'No alarms' hidden when a list entry exists");
-        }
-
-        /* [2b] real tap on the ON/OFF toggle (row0 center ~ (153,60)) -> OFF */
-        ALM_TAP(153, 60);
-        ALM_CHECK(_alarm_find_label(view, "OFF") != NULL, "tap toggle -> OFF label");
-        /* persistence: relaunch reloads the saved OFF state */
-        ALM_RELAUNCH();
-        ALM_CHECK(_alarm_find_label(view, "OFF") != NULL, "OFF state persisted across relaunch");
-
-        /* [3] add wizard: "+" opens TIME; NEXT advances steps; SAVE returns home */
-        ALM_TAP(154, 201);   /* addBtn center (128+26, 30+156+15) */
-        lv_obj_t *stepTtl = _alarm_find_label(view, "TIME");
-        lv_obj_t *editC = stepTtl ? lv_obj_get_parent(stepTtl) : NULL;
-        ALM_CHECK(stepTtl && editC && !lv_obj_has_flag(editC, LV_OBJ_FLAG_HIDDEN),
-                  "add wizard opens on TIME step");
-        ALM_TAP(165, 184);   /* navNext center (130+35, 30+140+14) */
-        ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "WEEKDAYS") == 0, "NEXT -> WEEKDAYS step");
-        ALM_TAP(165, 184);
-        ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "REPEAT") == 0, "NEXT -> REPEAT step");
-        ALM_TAP(165, 184);
-        ALM_CHECK(stepTtl && strcmp(lv_label_get_text(stepTtl), "NOTE") == 0, "NEXT -> NOTE step");
-        ALM_TAP(165, 184);   /* SAVE */
-        ALM_CHECK(stepTtl && lv_obj_has_flag(lv_obj_get_parent(stepTtl), LV_OBJ_FLAG_HIDDEN),
-                  "SAVE returns to home list (edit container hidden)");
-
-        /* [4] ring overlay with fake clock 12:34:00 */
-        _alarm_fake_dt.year = 2026; _alarm_fake_dt.month = 8; _alarm_fake_dt.day = 17;
-        _alarm_fake_dt.day_of_week = 1;
-        _td->ops = &_alarm_fake_ops;      /* swap in fake clock */
-        ALM_SET_FAKE(12, 34);             /* force the time service to re-anchor */
-        _alarm_write_alarms("[{\"id\":0,\"h\":12,\"m\":34,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
-        ALM_RELAUNCH();
-        ALM_PUMP(4000);                   /* let checkDue (every 1 s) fire the ring */
-        {
-            lv_obj_t *ttl = _alarm_find_label(view, "ALARM");
-            lv_obj_t *ov = ttl ? lv_obj_get_parent(ttl) : NULL;
-            ALM_CHECK(ov != NULL, "ring overlay: ALARM title label present");
-            ALM_CHECK(ov && !lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
-                      "ring overlay visible (ringC not HIDDEN)");
-            /* search inside the ring container so the list-row "HH:MM" cannot
-             * be mistaken for the ring time label */
-            ALM_CHECK(ov && _alarm_find_label(ov, "12:34") != NULL,
-                      "ring overlay: time label shows 12:34");
-            ALM_CHECK(ov && _alarm_find_label(ov, "OFF") != NULL, "ring overlay: OFF button present");
-            ALM_CHECK(ov && _alarm_find_label(ov, "SNOOZE") != NULL, "ring overlay: SNOOZE button present");
-
-            /* CRITICAL: move the fake clock past the match window BEFORE tapping
-             * OFF, otherwise the 100 ms due-check could re-trigger the ring. */
-            _alarm_fake_dt.min = 35;
-            ALM_PUMP(300);
-            ALM_TAP(75, 205);   /* offBtn center (44+31, 192+13) */
-            ALM_CHECK(ov && lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
-                      "ring overlay hidden after tapping OFF");
-        }
-
-        /* [5] no ring when the time does not match (clock 12:20 vs alarm 12:35) */
-        ALM_SET_FAKE(12, 20);   /* re-anchor to 12:20 BEFORE writing the alarm */
-        _alarm_write_alarms("[{\"id\":0,\"h\":12,\"m\":35,\"days\":0,\"rep\":-1,\"on\":true,\"lf\":0}]");
-        ALM_RELAUNCH();
-        ALM_PUMP(4000);
-        {
-            lv_obj_t *ttl = _alarm_find_label(view, "ALARM");
-            lv_obj_t *ov = ttl ? lv_obj_get_parent(ttl) : NULL;
-            ALM_CHECK(ov == NULL || lv_obj_has_flag(ov, LV_OBJ_FLAG_HIDDEN),
-                      "no ring when fake clock (12:20) != alarm (12:35)");
-        }
-
-        _td->ops = _saved_ops;   /* restore real clock */
-
-        printf("\n[summary] pass=%d fail=%d\n", pass, fail);
-#undef ALM_TAP
-#undef ALM_PUMP
-#undef ALM_SET_FAKE
-#undef ALM_RELAUNCH
-#undef ALM_CHECK
-        return (fail == 0) ? 0 : 1;
-    }
+    /* ── 支柱 3：--hot-reload（保持交互窗口，后台轮询 apps/） ──── */
+    if (argc > 1 && strcmp(argv[1], "--hot-reload") == 0)
+        cos_hot_reload_enable();
 
     /* Shell: wire a serial-like console when stdin is a real TTY */
     sim_console_init();
@@ -2869,6 +3086,7 @@ int main(int argc, char *argv[])
     printf("   R   back one step\n");
     printf("   W   toggle WOS demo app\n");
     printf("   Esc quit\n");
+    printf("   --hot-reload   auto-reload apps/ within 1s\n");
     printf("---------------------------------------------\n\n");
 
     /* Main loop. SDL 事件由 LVGL 的 SDL 驱动内部消费，本循环只负责：
@@ -2881,6 +3099,9 @@ int main(int argc, char *argv[])
 
         /* Drive CantoMk6OS + LVGL */
         uint32_t sleep_ms = cos_main_loop();
+
+        /* 支柱 3：每帧处理 pending 重启 + 1s 节流的 apps/ 扫描 */
+        cos_hot_reload_poll();
 
         /* Sleep to avoid busy-waiting */
         if (sleep_ms > 0 && sleep_ms < 100) {

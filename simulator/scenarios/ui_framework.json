@@ -1,0 +1,17 @@
+{
+  "name": "ui_framework",
+  "desc": "自适应布局框架 4 profile 自检（原 --ui-framework-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_ui_framework_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

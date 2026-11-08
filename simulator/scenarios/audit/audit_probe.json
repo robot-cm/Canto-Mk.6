@@ -1,0 +1,17 @@
+{
+  "name": "audit_probe",
+  "desc": "对象账本复现探针（支柱 1，仅 COS_OBJ_AUDIT 构建；探针故意制造 1 次悬空访问）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_audit_probe"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 1
+    }
+  ]
+}

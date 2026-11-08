@@ -1,0 +1,17 @@
+{
+  "name": "pixel_probe",
+  "desc": "SDL 纹理逐行亮度诊断（原 --pixel-probe）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_pixel_probe"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

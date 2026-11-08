@@ -1,0 +1,17 @@
+{
+  "name": "render_check",
+  "desc": "真实呈现像素 PPM 导出（原 --render-check）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_render_check"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

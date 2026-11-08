@@ -1,0 +1,13 @@
+{
+  "name": "hot_reload",
+  "steps": [
+    { "action": "app_launch", "pkg": "com.cantomk6.breach", "settle_frames": 40 },
+    { "action": "hot_reload", "app": "breach" },
+    { "action": "wait_frames", "frames": 60, "ms": 20 },
+    { "action": "assert_log", "contains": "hot-reload: rebuilt breach" },
+    { "action": "assert_log", "contains": "hot-reload: com.cantomk6.breach restarted" }
+  ],
+  "asserts": [
+    { "type": "audit_errors", "op": "==", "value": 0 }
+  ]
+}
