@@ -41,6 +41,15 @@ sni_context_t *sni_context_create(void);
 void sni_context_destroy(sni_context_t *ctx);
 
 /**
+ * @brief Query whether a context pointer refers to a live (not yet destroyed) context
+ *
+ * Object Tree Node control blocks outlive their owning context when the
+ * program is terminated before the LVGL object tree is deleted; their
+ * LV_EVENT_DELETE handlers must use this to avoid dereferencing freed memory.
+ */
+bool sni_context_is_alive(const sni_context_t *ctx);
+
+/**
  * @brief Clear all resource lists without destroying the context itself
  * @param ctx Target context
  */
