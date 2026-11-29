@@ -32,8 +32,13 @@
  * 播放约 6 秒后输出一条日志,预测当前分辨率下还能撑多高帧率。
  * 纯诊断用,发布固件请置 0。也可由 port/esp32s3/main/CMakeLists.txt 的
  * COS_VIDEO_FPS_PROFILE 通过 -D 传入。 */
+/* 与 cos_video_player.c 共用同一个诊断开关(由 CMake 传入)。
+ * 默认必须与 cos_video_player.c 一致为 0:这里的 _profile_record() 会引用
+ * cos_video_player.c 里同样受该宏保护的 g_clip_expand_us,两边默认值不同
+ * (一方 1 一方 0)时会出现"引用方编译进去、定义方被裁掉"的 undefined
+ * reference。 */
 #ifndef COS_VIDEO_FPS_PROFILE
-#define COS_VIDEO_FPS_PROFILE  1
+#define COS_VIDEO_FPS_PROFILE  0
 #endif
 
 #include <stdio.h>

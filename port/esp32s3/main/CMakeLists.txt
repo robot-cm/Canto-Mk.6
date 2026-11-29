@@ -51,23 +51,26 @@ if(COS_USB_MSC_APP_ENABLE)
     list(APPEND MAIN_REQUIRES espressif__tinyusb usb hal)
 endif()
 
-# ── Spotify App(USB UAC 耳机音乐播放器) ───────────────────
-#   功能本身是"运行时 App"(用户从 App 列表打开/关闭);此处宏仅用于
-#   "完全移除该 App":把下面 1 改成 0 后,编译产物与改动前功能一致。
-#   注意:不复用 CONFIG_USB_MSC_APP_ENABLE —— 否则关掉 Spotify 会顺带
-#   删掉 U 盘功能,违反最小影响原则。二者各自独立。
+# ── Spotify App(com.cantomk6.spotify,USB UAC 耳机音乐播放器) ──
+#   可选 App,**默认不编入固件**(0)。置 1 才编译 src/apps/spotify/ 下全部源
+#   文件、图标与 TinyUSB Host 栈。
+#   功能本身是"运行时 App"(用户从 App 列表打开/关闭);此开关用于"是否
+#   存在于固件":关闭时 App 不出现在 App 页,相关代码一行不编译。
+#   注意:不复用 COS_USB_MSC_APP_ENABLE —— 否则关掉 Spotify 会顺带删掉 U 盘
+#   功能,违反最小影响原则。二者各自独立。
 #   TinyUSB Host 侧(Audio 类)复用同一 espressif__tinyusb 组件。
-set(COS_USB_UAC_APP_ENABLE 1 CACHE STRING "Enable USB UAC Spotify App (1=on, 0=off)")
+set(COS_USB_UAC_APP_ENABLE 0 CACHE STRING "Enable USB UAC Spotify App (1=on, 0=off)")
 if(COS_USB_UAC_APP_ENABLE)
     # UAC Host 需要 usb(usb_new_phy) + hal(PHY 归还);tinyusb 已在 MSC 分支
     # 或此处至少加入一次,重复 append 由 list 去重语义容忍(idf 内部会去重)。
     list(APPEND MAIN_REQUIRES espressif__tinyusb usb hal)
 endif()
 
-# ── ProfMonitor App(资源占用率监视器) ───────────────────────
-#   功能本身是“运行时 App”(用户从 App 列表打开/关闭)。此处宏仅用于
-#   “完全移除该 App”:把下面 1 改成 0 后,不编译任何相关代码,产物与改动前一致。
-set(COS_PROFMONITOR_APP_ENABLE 1 CACHE STRING "Enable ProfMonitor App (1=on, 0=off)")
+# ── ProfMonitor App(com.cantomk6.profmonitor,资源占用率监视器) ──
+#   可选 App,**默认不编入固件**(0)。置 1 才编译 src/apps/profmonitor/。
+#   功能本身是"运行时 App"(用户从 App 列表打开/关闭)。此开关用于"是否
+#   存在于固件":关闭时 App 不出现在 App 页,相关代码一行不编译。
+set(COS_PROFMONITOR_APP_ENABLE 0 CACHE STRING "Enable ProfMonitor App (1=on, 0=off)")
 
 # ── Video App:帧率预测日志 ─────────────────────────────────
 #   纯诊断:置 1 后 Video 播放器统计每帧耗时并输出"还能支持多高帧率"的日志。
@@ -102,6 +105,24 @@ file(GLOB_RECURSE COS_CORE_SRCS CONFIGURE_DEPENDS "${COS_ROOT}/src/**/*.c")
 list(FILTER COS_CORE_SRCS EXCLUDE REGEX ".*cos_sim_hw_mock\\.c$")
 list(FILTER COS_CORE_SRCS EXCLUDE REGEX ".*cos_virtual_display\\.c$")
 list(FILTER COS_CORE_SRCS EXCLUDE REGEX ".*cos_net_sock_sim\\.c$")
+
+# ── 可选 App:开关关闭时把整个 App 目录从通配结果里剔除 ──────────
+#   src/apps/** 是递归通配进来的,只靠宏包裹源文件内容只能得到"空的编译单元",
+#   目标文件仍然会生成(白白增加编译时间与归档体积)。这里直接从源文件列表
+#   移除,做到"关闭 = 完全不存在"。目录名用前缀匹配,避免误伤同名前缀的其他
+#   目录(如 apps/spotify_utils/ 不会被 "apps/spotify/" 命中)。
+if(NOT COS_USB_UAC_APP_ENABLE)
+    list(FILTER COS_CORE_SRCS EXCLUDE REGEX "/src/apps/spotify/")
+    message(STATUS "[CantoMk6] App com.cantomk6.spotify  : DISABLED")
+else()
+    message(STATUS "[CantoMk6] App com.cantomk6.spotify  : ENABLED")
+endif()
+if(NOT COS_PROFMONITOR_APP_ENABLE)
+    list(FILTER COS_CORE_SRCS EXCLUDE REGEX "/src/apps/profmonitor/")
+    message(STATUS "[CantoMk6] App com.cantomk6.profmonitor: DISABLED")
+else()
+    message(STATUS "[CantoMk6] App com.cantomk6.profmonitor: ENABLED")
+endif()
 
 # ── cJSON(源码直接编入,根 CMake 用静态库) ──────────────
 set(CJSON_SRCS "${COS_ROOT}/third_party/cJSON/cJSON.c")
@@ -251,8 +272,13 @@ if(EXISTS "${MICROLINK_COMPONENT_DIR}")
 endif()
 
 # Video App 帧率预测日志(诊断开关)
+#   总是显式传 0/1:cos_video.c 与 cos_video_player.c 都受该宏保护,且前者引用
+#   后者定义的同名变量。若关闭时不传宏,两端各自的 #ifndef 默认值一旦不同就会
+#   出现 undefined reference,所以这里始终给出确定值。
 if(COS_VIDEO_FPS_PROFILE)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC COS_VIDEO_FPS_PROFILE=1)
+else()
+    target_compile_definitions(${COMPONENT_LIB} PUBLIC COS_VIDEO_FPS_PROFILE=0)
 endif()
 
 # ── Video 播放器:单文件 -O2 ────────────────────────────────
@@ -291,16 +317,16 @@ if(COS_USB_MSC_APP_ENABLE)
 endif()
 
 # ── ProfMonitor App:编译宏 ─────────────────────────────────
-#   全仓所有新增点由 CONFIG_PROFMONITOR_APP_ENABLE 包裹;关闭(上面 set 改 0)时
-#   不编译任何相关代码,产物与改动前一致。App 源文件由 src/**/*.c 通配自动编入,
+#   全仓所有新增点由 CONFIG_PROFMONITOR_APP_ENABLE 包裹;关闭时该目录的源文件
+#   已在上面从 COS_CORE_SRCS 剔除,App 页也不注册该项。
 #   图标走 sdcard/theme/icons/profmonitor.bin(SD 加载,无需编入 Flash)。
 if(COS_PROFMONITOR_APP_ENABLE)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_PROFMONITOR_APP_ENABLE=1)
 endif()
 
 # ── Spotify App:编译宏 + 图标资源 ──────────────────────────
-#   全仓所有新增/修改点均由 CONFIG_USB_UAC_APP_ENABLE 包裹;
-#   关闭时(上面 set 改 0)不编译任何相关代码与图标,产物与改动前一致。
+#   全仓所有新增/修改点均由 CONFIG_USB_UAC_APP_ENABLE 包裹;关闭时该目录的源
+#   文件已在上面从 COS_CORE_SRCS 剔除,本块也不添加图标 / TinyUSB Host 源。
 if(COS_USB_UAC_APP_ENABLE)
     target_compile_definitions(${COMPONENT_LIB} PUBLIC CONFIG_USB_UAC_APP_ENABLE=1)
     # minimp3(单头文件 MP3 解码器,CC0)位于 App 自己的 third_party/。

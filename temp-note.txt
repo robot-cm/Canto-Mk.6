@@ -1,5 +1,7 @@
 cd /home/erashaperavm/下载/Canto-Mk.6/port/esp32s3 && idf.py -p /dev/ttyACM0 build flash monitor
 
+idf.py -DCOS_USB_UAC_APP_ENABLE=1 -DCOS_PROFMONITOR_APP_ENABLE=1 build
+
 cd /home/erashaperavm/下载/Canto-Mk.6/port/esp32s3 && idf.py -p /dev/ttyACM0 monitor
 
 cd /home/erashaperavm/下载/Canto-Mk.6 && python3 scripts/icon/webp2c.py --size 24 resources/images/icon/star.webp

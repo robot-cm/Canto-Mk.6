@@ -173,6 +173,10 @@ static int        s_fm_cap;                       /* allocated items capacity */
 static lv_obj_t  *s_fm_cont;                      /* virtual rows container */
 static int        s_fm_win_first = -1, s_fm_win_last = -1;  /* rendered range */
 static char       s_fm_dir[COS_FS_PATH_MAX];      /* folder shown by the FM */
+/* 列表滚动位置(单位:行)。目录里有几十个条目时,退出 App 再进 FM 必须回到
+ * 上次看到的那一行,否则每次都要从头翻。存行号而不是像素:行高变化/
+ * 窗口尺寸变化后仍然有效,只有行数变少时才钳到末行。 */
+static int        s_fm_top_row;
 static char       s_fm_anchor[COS_FS_PATH_MAX];   /* last file opened from FM
                                                    * (history line 3: the FM
                                                    * reopens this folder and
@@ -487,14 +491,17 @@ static void _show_centered_msg(const char *txt)
  *   2) 阅读位置(0..10000 千分位)
  *   3) FM 锚点:最后一次从 FM 打开的文件(空 = 无)
  *   4) FM 当前浏览的目录(单文件夹窗口:下次进入 FM 直接回到这里)
+ *   5) FM 列表滚动位置(行号,= 视口首行;0 = 顶部)
  * 旧版本第 4 行是 "p1|p2|p3" 展开记录,读取时整行当作一个目录即可:
- * 它含 '|' 不会是合法目录,校验失败自动回落 TH_DIR。 */
+ * 它含 '|' 不会是合法目录,校验失败自动回落 TH_DIR。
+ * 第 5 行缺失(旧版本历史)时按 0 处理,即回到列表顶部。 */
 static void _fm_hist_write(const char *path, uint32_t pos)
 {
     cos_storage_mkdir_recursive(TH_HIST_DIR);
-    char buf[COS_FS_PATH_MAX * 3 + 32];
-    int n = snprintf(buf, sizeof(buf), "%s\n%u\n%s\n%s\n",
-                     path ? path : "", (unsigned)pos, s_fm_anchor, s_fm_dir);
+    char buf[COS_FS_PATH_MAX * 3 + 48];
+    int n = snprintf(buf, sizeof(buf), "%s\n%u\n%s\n%s\n%d\n",
+                     path ? path : "", (unsigned)pos, s_fm_anchor, s_fm_dir,
+                     s_fm_top_row);
     if (n < 0) n = 0;
     if ((size_t)n > sizeof(buf)) n = (int)sizeof(buf);
     cos_storage_write_file(TH_HIST_FILE, buf, (size_t)n);
@@ -880,6 +887,9 @@ static void _fm_update_window(bool force);
 static void _fm_list_scroll_cb(lv_event_t *e);
 static void _fm_rebuild(void);
 static void _fm_nav(const char *dir);
+static void _fm_nav_ex(const char *dir, bool keep_row);
+static void _fm_scroll_to_row(int row);
+static void _fm_capture_top_row(void);
 static void _fm_empty_update(void);
 static void _fm_close(void);
 
@@ -915,6 +925,7 @@ static void _fm_list_scroll_cb(lv_event_t *e)
 {
     (void)e;
     _fm_update_window(false);
+    _fm_capture_top_row();        /* 滚动即更新,退出时无需再量 */
 }
 
 /* 创建第 i 行(索引基于 s_fm_items)。 */
@@ -1040,19 +1051,46 @@ static void _fm_rebuild(void)
     _fm_update_window(true);
 }
 
-/* 进入某个目录(常见 OS 行为:列表回到顶部) */
-static void _fm_nav(const char *dir)
+/* 记录当前列表首行到 s_fm_top_row(供历史落盘) */
+static void _fm_capture_top_row(void)
+{
+    if (!s_fm_open || !s_fm_list) return;
+    int32_t sy = lv_obj_get_scroll_y(s_fm_list);
+    if (sy < 0) sy = 0;
+    s_fm_top_row = (int)(sy / TH_FM_ROW_H);
+}
+
+/* 把列表滚到第 row 行(越界自动钳到可滚范围内,LVGL 内部再 clamp 一次) */
+static void _fm_scroll_to_row(int row)
+{
+    if (!s_fm_list) return;
+    if (row < 0) row = 0;
+    if (s_fm_item_count > 0 && row > s_fm_item_count - 1) row = s_fm_item_count - 1;
+    lv_obj_scroll_to_y(s_fm_list, row * TH_FM_ROW_H, LV_ANIM_OFF);
+    _fm_update_window(true);
+}
+
+/* 进入某个目录(常见 OS 行为:列表回到顶部)
+ * keep_row = true 时保留 s_fm_top_row(首次打开恢复历史位置用),
+ * 否则清零 —— 用户主动切换目录一律从顶部开始,并且立刻落盘。 */
+static void _fm_nav_ex(const char *dir, bool keep_row)
 {
     if (!dir || !dir[0]) return;
     strncpy(s_fm_dir, dir, sizeof(s_fm_dir) - 1);
     s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
 
+    if (!keep_row) s_fm_top_row = 0;
     _fm_read_dir(s_fm_dir);
     _fm_rebuild();
     if (s_fm_list) lv_obj_scroll_to_y(s_fm_list, 0, LV_ANIM_OFF);
     _fm_update_window(true);
     _fm_set_path(s_fm_dir);
-    _fm_hist_write(s_cur_path, s_cur_pos);   /* 记住 FM 浏览位置 */
+    if (!keep_row) _fm_hist_write(s_cur_path, s_cur_pos); /* 记住 FM 浏览位置 */
+}
+
+static void _fm_nav(const char *dir)
+{
+    _fm_nav_ex(dir, false);
 }
 
 /* 头部 [↑]:回到上一级,永不越过 TH_DIR */
@@ -1101,6 +1139,12 @@ static void _fm_row_cb(lv_event_t *e)
 static void _fm_close(void)
 {
     if (!s_fm_open) return;
+
+    /* 关闭前先把滚动位置落到 s_fm_top_row 并写历史:关闭 FM 弹层后用户可能
+     * 一直看文件直到退出 App,那时列表已销毁,再量滚动位置就来不及了。 */
+    _fm_capture_top_row();
+    _fm_hist_write(s_cur_path, s_cur_pos);
+
     s_fm_open = false;
 
     _fm_marq_stop();
@@ -1302,10 +1346,13 @@ static void _fm_open(void)
     lv_obj_set_style_img_recolor_opa(s_fm_pos_img, LV_OPA_COVER, 0);
     lv_obj_set_style_img_recolor(s_fm_pos_img, lv_color_hex(_UI_TEXT), 0);
 
-    /* 读目录 + 渲染(路径/空提示/上一级按钮状态都在 _fm_nav 里统一设置) */
-    _fm_nav(start);
+    /* 读目录 + 渲染(路径/空提示/上一级按钮状态都在 _fm_nav 里统一设置)
+     * keep_row=true:保留下面的恢复步骤要用的历史行号 */
+    _fm_nav_ex(start, true);
 
-    /* anchor 文件就在当前目录:滚到它并居中 */
+    /* 恢复上次浏览的行。若锚点文件就在当前目录,锚点优先(比行号更精确);
+     * 否则回到上次看到的那一行,避免几十个文件夹每次从头翻找。 */
+    bool restored = false;
     if (s_fm_anchor[0]) {
         char adir[COS_FS_PATH_MAX];
         _dir_of(s_fm_anchor, adir, sizeof(adir));
@@ -1318,11 +1365,18 @@ static void _fm_open(void)
                     if (y < 0) y = 0;
                     lv_obj_scroll_to_y(s_fm_list, y, LV_ANIM_OFF);
                     _fm_update_window(true);
+                    restored = true;
                     break;
                 }
             }
         }
     }
+    if (!restored && s_fm_top_row > 0) {
+        _fm_scroll_to_row(s_fm_top_row);
+        COS_LOG_I("Texthub: fm restore row %d/%d",
+                  s_fm_top_row, s_fm_item_count);
+    }
+    _fm_capture_top_row();            /* 行数变少时把行号钳回有效范围 */
 }
 /* ------------------------------------------------------------------ */
 /* Stars (favorites) overlay                                          */
@@ -2251,6 +2305,16 @@ static void _on_enter_after_tidy(void)
                             strncpy(s_fm_dir, l4, sizeof(s_fm_dir) - 1);
                             s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
                         }
+                        /* line 5: FM 列表滚动位置(行号)。旧版本历史没有这
+                         * 一行 → 保持 0,列表从顶部开始。 */
+                        if (nl4 && nl4[1] != '\0') {
+                            char *l5 = nl4 + 1;
+                            char *nl5 = strchr(l5, '\n');
+                            if (nl5) *nl5 = '\0';
+                            long v = strtol(l5, NULL, 10);
+                            if (v > 0) s_fm_top_row = (v > TH_FM_MAX_VISIBLE)
+                                ? TH_FM_MAX_VISIBLE : (int)v;
+                        }
                     }
                 }
             } else {
@@ -2293,13 +2357,15 @@ static void _on_destroy(cos_activity_t *act)
     /* restore the default fling tuning changed in _on_enter */
     lv_indev_t *tdev = cos_touch_get_indev();
     if (tdev) lv_indev_set_scroll_throw(tdev, 10);
+    /* FM 还开着(用户直接退出 App 而没关弹层)时,先量取列表首行并关闭;
+     * _fm_close 内部会把手里的行号连同阅读位置一起落盘。 */
+    _stars_close();
+    _fm_close();
     /* persist the reading position (view is still valid during on_destroy) */
     if (s_cur_path) {
         _update_cur_pos();
         _write_history(s_cur_path, s_cur_pos);
     }
-    _stars_close();
-    _fm_close();
     _free_text();
     if (s_cur_path) { cos_free(s_cur_path); s_cur_path = NULL; }
     if (s_cur_dir)  { cos_free(s_cur_dir);  s_cur_dir  = NULL; }

@@ -187,6 +187,10 @@ static int s_fm_cap;                       /* allocated items capacity */
 static lv_obj_t *s_fm_cont;                /* virtual rows container   */
 static int s_fm_win_first = -1, s_fm_win_last = -1;  /* rendered range */
 static char s_fm_dir[COS_FS_PATH_MAX];     /* folder shown by the FM    */
+/* 列表滚动位置(单位:行)。目录里有几十个条目时,退出 App 再进 FM 必须回到
+ * 上次看到的那一行,否则每次都要从头翻。存行号而不是像素:行高/窗口尺寸
+ * 变化后仍然有效,行数变少时再钳到末行。 */
+static int  s_fm_top_row;
 /* path marquee state */
 static lv_timer_t *s_fm_marq;
 static int         s_fm_marq_x;
@@ -254,7 +258,9 @@ static bool _png_dim(const char *path, uint32_t *w, uint32_t *h)
 /* ------------------------------------------------------------------ */
 /* History: line 1 = last viewed image (resumed on enter, like TextHub);
  * line 2 = FM anchor (last image opened from the file manager);
- * line 3 = FM current folder (reopened on the next FM open).          */
+ * line 3 = FM current folder (reopened on the next FM open);
+ * line 4 = FM list scroll position in rows (0 = top). A missing line 4
+ *          (history written by an older build) means "start at the top". */
 /* ------------------------------------------------------------------ */
 
 static char s_hist_img[COS_FS_PATH_MAX];
@@ -262,9 +268,9 @@ static char s_fm_anchor[COS_FS_PATH_MAX];
 
 static void _history_flush(void)
 {
-    char buf[COS_FS_PATH_MAX * 3 + 16];
-    int n = snprintf(buf, sizeof(buf), "%s\n%s\n%s\n",
-                     s_hist_img, s_fm_anchor, s_fm_dir);
+    char buf[COS_FS_PATH_MAX * 3 + 32];
+    int n = snprintf(buf, sizeof(buf), "%s\n%s\n%s\n%d\n",
+                     s_hist_img, s_fm_anchor, s_fm_dir, s_fm_top_row);
     if (n < 0) n = 0;
     if ((size_t)n >= sizeof(buf)) n = (int)sizeof(buf) - 1;
     cos_storage_mkdir_recursive(ALBUM_HIST_DIR);
@@ -350,6 +356,16 @@ static bool _read_history(char *out, size_t out_size)
                 cos_storage_is_dir(l3)) {
                 strncpy(s_fm_dir, l3, sizeof(s_fm_dir) - 1);
                 s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
+            }
+            /* line 4: FM 列表滚动位置(行号)。旧版本历史没有这一行 → 保持
+             * 0,列表从顶部开始。 */
+            if (nl3 && nl3[1] != '\0') {
+                char *l4 = nl3 + 1;
+                char *nl4 = strchr(l4, '\n');
+                if (nl4) *nl4 = '\0';
+                long v = strtol(l4, NULL, 10);
+                if (v > 0) s_fm_top_row = (v > FM_MAX_VISIBLE)
+                    ? FM_MAX_VISIBLE : (int)v;
             }
         }
     }
@@ -1305,6 +1321,9 @@ static void _fm_update_window(bool force);
 static void _fm_list_scroll_cb(lv_event_t *e);
 static void _fm_rebuild(void);
 static void _fm_nav(const char *dir);
+static void _fm_nav_ex(const char *dir, bool keep_row);
+static void _fm_scroll_to_row(int row);
+static void _fm_capture_top_row(void);
 static void _fm_empty_update(void);
 static void _fm_close(void);
 
@@ -1340,6 +1359,7 @@ static void _fm_list_scroll_cb(lv_event_t *e)
 {
     (void)e;
     _fm_update_window(false);
+    _fm_capture_top_row();        /* 滚动即更新,退出时无需再量 */
 }
 
 /* 创建第 i 行(索引基于 s_fm_items) */
@@ -1462,19 +1482,46 @@ static void _fm_rebuild(void)
     _fm_update_window(true);
 }
 
-/* 进入某个目录(常见 OS 行为:列表回到顶部) */
-static void _fm_nav(const char *dir)
+/* 记录当前列表首行到 s_fm_top_row(供历史落盘) */
+static void _fm_capture_top_row(void)
+{
+    if (!s_fm_open || !s_fm_list) return;
+    int32_t sy = lv_obj_get_scroll_y(s_fm_list);
+    if (sy < 0) sy = 0;
+    s_fm_top_row = (int)(sy / FM_ROW_H);
+}
+
+/* 把列表滚到第 row 行(越界自动钳到有效范围,LVGL 内部再 clamp 一次) */
+static void _fm_scroll_to_row(int row)
+{
+    if (!s_fm_list) return;
+    if (row < 0) row = 0;
+    if (s_fm_item_count > 0 && row > s_fm_item_count - 1) row = s_fm_item_count - 1;
+    lv_obj_scroll_to_y(s_fm_list, row * FM_ROW_H, LV_ANIM_OFF);
+    _fm_update_window(true);
+}
+
+/* 进入某个目录(常见 OS 行为:列表回到顶部)
+ * keep_row = true 时保留 s_fm_top_row(首次打开恢复历史位置用),
+ * 否则清零 —— 用户主动切换目录一律从顶部开始,并且立刻落盘。 */
+static void _fm_nav_ex(const char *dir, bool keep_row)
 {
     if (!dir || !dir[0]) return;
     strncpy(s_fm_dir, dir, sizeof(s_fm_dir) - 1);
     s_fm_dir[sizeof(s_fm_dir) - 1] = '\0';
 
+    if (!keep_row) s_fm_top_row = 0;
     _fm_read_dir(s_fm_dir);
     _fm_rebuild();
     if (s_fm_list) lv_obj_scroll_to_y(s_fm_list, 0, LV_ANIM_OFF);
     _fm_update_window(true);
     _fm_set_path(s_fm_dir);
-    _history_flush();                 /* 记住 FM 浏览位置 */
+    if (!keep_row) _history_flush();   /* 记住 FM 浏览位置 */
+}
+
+static void _fm_nav(const char *dir)
+{
+    _fm_nav_ex(dir, false);
 }
 
 /* 头部 [↑]:回到上一级,永不越过 ALBUM_FM_ROOT */
@@ -1564,6 +1611,12 @@ static void _fm_pos_cb(lv_event_t *e)
 static void _fm_close(void)
 {
     if (!s_fm_open) return;
+
+    /* 关闭前先把滚动位置落到 s_fm_top_row 并写历史:关掉 FM 弹层后用户可能
+     * 一直看图片到退出 App,那时列表已销毁,再量滚动位置就来不及了。 */
+    _fm_capture_top_row();
+    _history_flush();
+
     s_fm_open = false;
 
     _fm_marq_stop();
@@ -1740,10 +1793,13 @@ static void _fm_open(void)
     lv_obj_set_style_img_recolor_opa(s_fm_pos_img, LV_OPA_COVER, 0);
     lv_obj_set_style_img_recolor(s_fm_pos_img, lv_color_hex(_UI_TEXT), 0);
 
-    /* 读目录 + 渲染(路径/空提示/上一级按钮状态都在 _fm_nav 里统一设置) */
-    _fm_nav(start);
+    /* 读目录 + 渲染(路径/空提示/上一级按钮状态都在 _fm_nav 里统一设置)
+     * keep_row=true:保留下面的恢复步骤要用的历史行号 */
+    _fm_nav_ex(start, true);
 
-    /* anchor 图片就在当前目录:滚到它并居中 */
+    /* 恢复上次浏览的行。若锚点图片就在当前目录,锚点优先(比行号更精确);
+     * 否则回到上次看到的那一行,避免几十个文件夹每次从头翻找。 */
+    bool restored = false;
     if (s_fm_anchor[0]) {
         const char *slash = strrchr(s_fm_anchor, '/');
         if (slash) {
@@ -1761,6 +1817,7 @@ static void _fm_open(void)
                             if (y < 0) y = 0;
                             lv_obj_scroll_to_y(s_fm_list, y, LV_ANIM_OFF);
                             _fm_update_window(true);
+                            restored = true;
                             break;
                         }
                     }
@@ -1768,6 +1825,11 @@ static void _fm_open(void)
             }
         }
     }
+    if (!restored && s_fm_top_row > 0) {
+        _fm_scroll_to_row(s_fm_top_row);
+        COS_LOG_I("Album: fm restore row %d/%d", s_fm_top_row, s_fm_item_count);
+    }
+    _fm_capture_top_row();            /* 行数变少时把行号钳回有效范围 */
 }
 /* ------------------------------------------------------------------ */
 /* Stars (favorites) overlay                                          */
