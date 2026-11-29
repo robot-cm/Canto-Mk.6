@@ -1,0 +1,17 @@
+{
+  "name": "alarm",
+  "desc": "闹钟 JS app 状态机 + 真实点击 + 假时钟触发响铃（原 --alarm-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_alarm_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

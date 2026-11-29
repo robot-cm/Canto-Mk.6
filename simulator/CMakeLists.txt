@@ -96,6 +96,57 @@ set(EXTERNAL_COMPILE_FLAGS
     "-Wno-error=all -Wno-error=extra -Wno-error=format-nonliteral -Wno-error=init-self -Wno-error=sign-conversion -Wno-error=format-security -Wno-error=missing-declarations -Wno-error=shadow -Wno-error=strict-prototypes -Wno-error=undef -Wno-error=old-style-definition -Wno-error=logical-op"
     CACHE STRING "external compile flags for jerryscript" FORCE)
 
+# ── 诊断构建(issue #4:Ubuntu 四个 JS App 段错误,堆元数据被静默破坏) ──
+# COS_SIM_SANITIZE=address → AddressSanitizer + UndefinedBehaviorSanitizer,
+#   全工程(含 lvgl / jerryscript / cantomk6os_lib / 模拟器 exe)插桩。
+#   ASan 在越界写/释放后使用的【发生现场】立即报错并打印精确 C 栈,
+#   是定位"第一现场"的正解——崩溃点(sni_tb_utf8_sanitize_dup 的 strlen/
+#   malloc)只是堆损坏的第一次显性命中,而非破坏者。
+# 用法(Ubuntu):
+#   cmake -S simulator -B build/sim-asan -DCOS_SIM_SANITIZE=address
+#   cmake --build build/sim-asan -j
+#   ASAN_OPTIONS=detect_leaks=0 ./build/sim-asan/cantomk6os_sim
+#   (detect_leaks=0 关掉 LeakSanitizer:正常退出路径上存在与崩溃无关的
+#    存量泄漏报告,会淹没目标输出;需要查泄漏时去掉该变量即可。)
+# 注意:
+#   - 每个诊断构建必须用独立的 build 目录(本选项把 -O0 -g 写进全局
+#     CMAKE_C_FLAGS,与普通构建共用目录会互相污染缓存);
+#   - 二进制较慢(约 2~3 倍)属正常,定位完成后仍用普通构建;
+#   - Windows/MinGW 未启用(GCC 对 win64 的 ASan 支持不成熟),该选项在
+#     WIN32 下直接忽略并给出提示。
+set(COS_SIM_SANITIZE "" CACHE STRING
+    "simulator diagnostic build: address = ASan+UBSan (empty = off)")
+if(COS_SIM_SANITIZE AND NOT WIN32)
+    if(NOT COS_SIM_SANITIZE STREQUAL "address")
+        message(FATAL_ERROR
+            "COS_SIM_SANITIZE only supports 'address' (got '${COS_SIM_SANITIZE}')")
+    endif()
+    # 直接写全局 CMAKE_C_FLAGS(而非 add_compile_options):jerryscript 的
+    # CMake 会以 jerry_add_flags() 继续追加自己的旗标,lvgl/根目录子工程
+    # 同样继承该变量 → 一次性覆盖全部子工程。-O0 消除优化造成的变量
+    # 重排,-fno-omit-frame-pointer 保证栈回溯完整。
+    set(CMAKE_C_FLAGS "${CMAKE_C_FLAGS} -fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer -O0 -g")
+    set(CMAKE_EXE_LINKER_FLAGS "${CMAKE_EXE_LINKER_FLAGS} -fsanitize=address")
+    message(STATUS "COS_SIM_SANITIZE=address: ASan+UBSan diagnostic build "
+                   "(use a dedicated build dir; expect ~2-3x slower runtime)")
+elseif(COS_SIM_SANITIZE AND WIN32)
+    message(WARNING
+        "COS_SIM_SANITIZE='${COS_SIM_SANITIZE}' ignored: ASan is not "
+        "enabled on Windows/MinGW builds (use Linux for diagnostics).")
+endif()
+
+# ── 对象账本（docs/simulator-overhaul.md 支柱 1） ──────────────
+# COS_OBJ_AUDIT=1 → 编入 simulator/obj_audit/（地址→世代号账本），
+# src/ 框架级挂点（logo 容器/activity view/root screen/overlay 层）生效。
+# 悬空指针访问即时报警（USE-AFTER-FREE / UNKNOWN-POINTER），退出时报告
+# 泄漏对象；cos_obj_audit_errors() 是场景引擎（支柱 2）的隐式断言。
+# 默认关（零开销）；诊断构建用 -DCOS_OBJ_AUDIT=1 开启。
+set(COS_OBJ_AUDIT "" CACHE STRING
+    "simulator LVGL object audit ledger (1 = on, empty = off)")
+if(COS_OBJ_AUDIT)
+    message(STATUS "COS_OBJ_AUDIT=1: object audit ledger enabled")
+endif()
+
 # ── LVGL(先建 lvgl 目标,根目录随后复用) ───────────────────────
 # LV_BUILD_CONF_DIR 指向 simulator/ → LVGL 编译时用 simulator/lv_conf.h;
 # os_desktop.cmake 对 lvgl 目标 PUBLIC 注入 LV_CONF_INCLUDE_SIMPLE +
@@ -134,6 +185,7 @@ add_subdirectory(${PROJECT_ROOT} cantomk6os_build)
 target_include_directories(cantomk6os_lib SYSTEM BEFORE PUBLIC
     "${SIM_DIR}"
     "${SIM_DIR}/esp_shim"
+    "${SIM_DIR}/obj_audit"
 )
 
 # COS_SIMULATOR 必须对 cantomk6os_lib 可见(PUBLIC → exe 一并继承):
@@ -148,7 +200,18 @@ target_include_directories(cantomk6os_lib SYSTEM BEFORE PUBLIC
 target_compile_definitions(cantomk6os_lib PUBLIC
     COS_SIMULATOR=1
     CONFIG_PROFMONITOR_APP_ENABLE=1
+    # video app(cos_video.c)默认 FPS_PROFILE=1,其 esp_timer_get_time()/
+    # g_clip_expand_us 均在 cos_video_player.c 的 COS_PLATFORM_ESP32 分支内,
+    # 模拟器无法链接 → 模拟器侧显式关掉(诊断开关本就不该在宿主上跑)。
+    COS_VIDEO_FPS_PROFILE=0
 )
+
+# 对象账本宏：开启时对 cantomk6os_lib 可见（src/ 侧挂点按它编译），
+# exe 一并继承（PUBLIC）。注意 cos_obj_audit.c 本身由 exe 目标编译，
+# 其 include 路径/宏在下方 exe 的 target_* 里同样注入。
+if(COS_OBJ_AUDIT)
+    target_compile_definitions(cantomk6os_lib PUBLIC COS_OBJ_AUDIT=1)
+endif()
 
 # 与真机编译器行为对齐:ESP-IDF 的 GCC 13 把「隐式函数声明」仅当警告,
 # 而 MinGW 的 GCC 16(>=14 起)默认将其视为硬错误。src/kernel/core/cos_core.c
@@ -174,6 +237,9 @@ file(GLOB SIM_FONT_SRC
 
 add_executable(cantomk6os_sim
     ${SIM_DIR}/main.c
+    ${SIM_DIR}/obj_audit/cos_obj_audit.c
+    ${SIM_DIR}/scenario/cos_scenario.c
+    ${SIM_DIR}/hotreload/cos_hot_reload.c
     ${SIM_DIR}/esp_shim/esp_heap_caps.c
     ${SIM_DIR}/esp_shim/esp_sntp_shim.c
     ${SIM_DIR}/esp_shim/freertos_shim.c
@@ -183,6 +249,8 @@ add_executable(cantomk6os_sim
 
 target_include_directories(cantomk6os_sim PRIVATE
     "${SIM_DIR}"
+    "${SIM_DIR}/obj_audit"
+    "${SIM_DIR}/scenario"
     "${SIM_DIR}/esp_shim"
     "${PROJECT_ROOT}/src"
     "${PROJECT_ROOT}/resources"
@@ -201,6 +269,11 @@ target_compile_definitions(cantomk6os_sim PRIVATE
     # 显式开启 _GNU_SOURCE(隐含 _POSIX_C_SOURCE/_DEFAULT_SOURCE);MinGW/macOS 忽略。
     _GNU_SOURCE=1
 )
+
+# 对象账本（exe 侧：cos_obj_audit.c 编在 exe 目标里，同样要吃到宏）
+if(COS_OBJ_AUDIT)
+    target_compile_definitions(cantomk6os_sim PRIVATE COS_OBJ_AUDIT=1)
+endif()
 
 # 同 cantomk6os_lib:GCC14+ 默认错误降级(见上方说明)
 target_compile_options(cantomk6os_sim PRIVATE
@@ -330,6 +403,16 @@ sim_pack_app(globaltime)
 sim_pack_app(stopwatch)
 sim_pack_app(timer)
 # texthub 已从 apps/ 移除(fc4dbc8)，不再打包
+
+# ── 支柱 3：热重载编译期路径 ──────────────────────────────────
+# 与 sim_pack_app 的打包约定一致：apps/<name>/ → build/fs/sdcard/apps/<id>.eapk。
+# Python/脚本路径必须在 find_package(Python3)/COS_PKG_BUILDER 之后注入。
+target_compile_definitions(cantomk6os_sim PRIVATE
+    COS_HOT_RELOAD_APPS_DIR="${PROJECT_ROOT}/apps"
+    COS_HOT_RELOAD_FS_DIR="${SIM_FS}"
+    COS_HOT_RELOAD_PYTHON="${Python3_EXECUTABLE}"
+    COS_HOT_RELOAD_PACKER="${COS_PKG_BUILDER}"
+)
 
 # ── Seed sample media(Gallery/Files 类 app 首跑内容) ─────────
 add_custom_command(TARGET cantomk6os_sim POST_BUILD

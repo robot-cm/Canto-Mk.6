@@ -1,0 +1,17 @@
+{
+  "name": "home_gesture_sim",
+  "desc": "Home 滑动导航逻辑（合成拖向量，原 --home-gesture-sim-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_home_gesture_sim"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

@@ -1,0 +1,17 @@
+{
+  "name": "breach_result",
+  "desc": "Breach 60s 超时 → Result 覆盖层（原 --breach-result）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_breach_result"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

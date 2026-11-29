@@ -207,14 +207,19 @@ static void sni_obj_deleted_cb(lv_event_t *e)
         return;
     }
 
-    /* Stale control block from a previous engine session — the
-     * cb->js_obj handle refers to a destroyed JerryScript heap.
-     * Clear the LVGL link, free the stale CB, and bail out without
-     * touching JerryScript to prevent both memory leaks and
+    /* Stale control block: either from a previous engine session (gen
+     * mismatch — cb->js_obj refers to a destroyed JerryScript heap), or its
+     * owning context was already destroyed because the program terminated
+     * before the LVGL object tree was deleted (same gen, so the gen check
+     * alone misses it). In both cases: clear the LVGL link, free the stale
+     * CB, and bail out without touching the context or JerryScript to
+     * prevent use-after-free (crash in sni_cb_event_cleanup_by_obj) and
      * refcount assertions. */
-    if (cb->engine_gen != script_engine_get_gen())
+    if (cb->engine_gen != script_engine_get_gen() ||
+        (cb->owner_ctx && !sni_context_is_alive(cb->owner_ctx)))
     {
         cb->ptr = NULL;
+        cb->is_alive = false;
         lv_obj_set_user_data(obj, NULL);
         cos_free(cb);
         return;

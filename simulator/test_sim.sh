@@ -32,7 +32,9 @@ esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 SIM_DIR="$SCRIPT_DIR"
-BUILD_DIR="$SIM_DIR/build"
+# 允许 SIM_BUILD_DIR 覆盖构建目录（如账本构建 simulator/build-audit）
+BUILD_DIR="${SIM_BUILD_DIR:-$SIM_DIR/build}"
+BUILD_DIR="$(cd "$BUILD_DIR" && pwd)"   # 绝对路径：脚本后半段 cd "$BUILD_DIR" 后日志重定向要用
 
 # Windows 路径(I:/x/y) → MSYS 路径(/i/x/y)：Git Bash 把 PATH 条目里的 ':' 当分隔符
 win_to_msys() {
@@ -89,19 +91,27 @@ fi
 # 因此每次配置都强制写空（必须在平台分支之后：Windows 分支会整体重赋 CONFIGURE_ARGS）。
 CONFIGURE_ARGS+=(-DCMAKE_BUILD_TYPE=)
 
-# ---- headless 运行器：run_headless <flag> <log> ----
-# 返回 exe 退出码；输出重定向到 <log>。（必须在 BUILD_DIR 下调用）
-run_headless() {
-  local flag="$1"; local log="$2"
+# ---- 场景运行器：run_scenario <name> <log> ----
+# 场景名 → $SIM_DIR/scenarios/<name>.json；返回 exe 退出码，输出重定向到 <log>。
+# 新增测试只需放一个 JSON 到 scenarios/，不必改本脚本的调用层。
+SCEN_DIR="$SIM_DIR/scenarios"
+run_scenario() {
+  local name="$1"; local log="$2"
   set +e
-  SDL_VIDEODRIVER=dummy "$EXE" "$flag" > "$log" 2>&1
+  SDL_VIDEODRIVER=dummy "$EXE" --scenario "$SCEN_DIR/$name.json" > "$log" 2>&1
   local rc=$?
   set -e
   return $rc
 }
 
 echo "==> [1] Configure ($PLATFORM)"
-"$CMAKE" -S "$SIM_DIR" -B "$BUILD_DIR" "${CONFIGURE_ARGS[@]}"
+if [ -n "${SIM_BUILD_DIR:-}" ] && [ -f "$BUILD_DIR/CMakeCache.txt" ]; then
+  # 已配置好的构建目录（如 -DCOS_OBJ_AUDIT=1 的账本构建）：跳过 configure，
+  # 避免生成器不匹配（本脚本默认 MinGW Makefiles vs 外部配置的 Ninja）覆盖缓存
+  echo "    (skip: $BUILD_DIR already configured)"
+else
+  "$CMAKE" -S "$SIM_DIR" -B "$BUILD_DIR" "${CONFIGURE_ARGS[@]}"
+fi
 
 echo "==> [2] Build"
 "$CMAKE" --build "$BUILD_DIR" -j 8
@@ -111,87 +121,106 @@ cd "$BUILD_DIR"
 # ── 平台/框架层 ────────────────────────────────────────────────
 echo "==> [3] Shell framework self-test (--shell-test: Shell/App/WiFi/BT/Proxy/Plugin/IME)"
 LOG="$BUILD_DIR/shelltest_log.txt"
-if run_headless --shell-test "$LOG"; then ok "Shell 自检退出码 0"; else bad "Shell 自检退出码非 0"; fi
+if run_scenario shell "$LOG"; then ok "Shell 自检退出码 0"; else bad "Shell 自检退出码非 0"; fi
 
 echo "==> [4] Keyboard self-test (--keyboard-test: EN/ZH IME)"
 KLOG="$BUILD_DIR/keyboardtest_log.txt"
-if run_headless --keyboard-test "$KLOG"; then ok "键盘自测退出码 0"; else bad "键盘自测退出码非 0"; fi
+if run_scenario keyboard "$KLOG"; then ok "键盘自测退出码 0"; else bad "键盘自测退出码非 0"; fi
 
 echo "==> [5] UI Framework self-test (--ui-framework-test: 54 项自适应布局/ArcList/物理/动画)"
 UIFW="$BUILD_DIR/uifwtest_log.txt"
-if run_headless --ui-framework-test "$UIFW"; then ok "UI 框架自测退出码 0"; else bad "UI 框架自测退出码非 0"; fi
+if run_scenario ui_framework "$UIFW"; then ok "UI 框架自测退出码 0"; else bad "UI 框架自测退出码非 0"; fi
 
 echo "==> [6] UI Framework rendering demo (--ui-framework-demo: 4 屏 P8 ArcList/Grid/LiquidGlass)"
 UIDEMO="$BUILD_DIR/uifwdemo_log.txt"
-if run_headless --ui-framework-demo "$UIDEMO"; then ok "UI 框架渲染层 demo 退出码 0"; else bad "UI 框架渲染层 demo 退出码非 0"; fi
+if run_scenario ui_framework_demo "$UIDEMO"; then ok "UI 框架渲染层 demo 退出码 0"; else bad "UI 框架渲染层 demo 退出码非 0"; fi
 
 echo "==> [7] Launcher migration test (--launcher-test: 真实 Plugin-Manager 列表 × 4 屏)"
 LAUNCHER="$BUILD_DIR/launchertest_log.txt"
-if run_headless --launcher-test "$LAUNCHER"; then ok "Launcher 迁移测试退出码 0"; else bad "Launcher 迁移测试退出码非 0"; fi
+if run_scenario launcher "$LAUNCHER"; then ok "Launcher 迁移测试退出码 0"; else bad "Launcher 迁移测试退出码非 0"; fi
 
 echo "==> [8] UI-JS bridge self-test (--ui-js-test: cos.ui.* 自适应 Home × 4 屏)"
 UIJS="$BUILD_DIR/uijstest_log.txt"
-if run_headless --ui-js-test "$UIJS"; then ok "UI-JS 桥接自测退出码 0"; else bad "UI-JS 桥接自测退出码非 0"; fi
+if run_scenario ui_js "$UIJS"; then ok "UI-JS 桥接自测退出码 0"; else bad "UI-JS 桥接自测退出码非 0"; fi
 
 echo "==> [9] Notes/Draw platform probe (--notes-probe: fs.write string+Uint8Array / fs.read 二进制安全 / ime.open)"
 NPROBE="$BUILD_DIR/notesprobe_log.txt"
-if run_headless --notes-probe "$NPROBE"; then ok "笔记/画图平台探针退出码 0"; else bad "笔记/画图平台探针退出码非 0"; fi
+if run_scenario notes "$NPROBE"; then ok "笔记/画图平台探针退出码 0"; else bad "笔记/画图平台探针退出码非 0"; fi
 
 # ── 内置 app 层 ────────────────────────────────────────────────
 echo "==> [10] Alarm app state-machine regression (--alarm-test)"
 ALARM="$BUILD_DIR/alarmtest_log.txt"
-if run_headless --alarm-test "$ALARM"; then ok "闹钟状态机退出码 0"; else bad "闹钟状态机退出码非 0"; fi
+if run_scenario alarm "$ALARM"; then ok "闹钟状态机退出码 0"; else bad "闹钟状态机退出码非 0"; fi
 
 echo "==> [11] Breach Protocol app probe (--breach-launch: boot + 结构 / Boot->Hack 转场)"
 BLAUNCH="$BUILD_DIR/breachlaunch_log.txt"
-if run_headless --breach-launch "$BLAUNCH"; then ok "入侵协议启动退出码 0"; else bad "入侵协议启动退出码非 0"; fi
+if run_scenario breach_launch "$BLAUNCH"; then ok "入侵协议启动退出码 0"; else bad "入侵协议启动退出码非 0"; fi
 
 echo "==> [12] Breach Protocol Result-page probe (--breach-result: 真实点击启动倒计时 -> 超时 -> Result overlay)"
 BRESULT="$BUILD_DIR/breachresult_log.txt"
-if run_headless --breach-result "$BRESULT"; then ok "入侵协议 Result 页退出码 0"; else bad "入侵协议 Result 页退出码非 0"; fi
+if run_scenario breach_result "$BRESULT"; then ok "入侵协议 Result 页退出码 0"; else bad "入侵协议 Result 页退出码非 0"; fi
 
 # ── 手势/小卡片 ────────────────────────────────────────────────
 echo "==> [13] Watchface gesture catcher (--watchface-gesture-test: 全屏 CLICKABLE catcher)"
 WFG="$BUILD_DIR/wfgtest_log.txt"
-if run_headless --watchface-gesture-test "$WFG"; then ok "表盘手势 catcher 退出码 0"; else bad "表盘手势 catcher 退出码非 0"; fi
+if run_scenario watchface_gesture "$WFG"; then ok "表盘手势 catcher 退出码 0"; else bad "表盘手势 catcher 退出码非 0"; fi
 
 echo "==> [14] Home swipe-navigation (--home-gesture-sim-test: 左/右/上 PRESS+RELEASE 路由)"
 HGSIM="$BUILD_DIR/hgtest_log.txt"
-if run_headless --home-gesture-sim-test "$HGSIM"; then ok "主页滑动导航退出码 0"; else bad "主页滑动导航退出码非 0"; fi
+if run_scenario home_gesture_sim "$HGSIM"; then ok "主页滑动导航退出码 0"; else bad "主页滑动导航退出码非 0"; fi
 
 echo "==> [15] Home swipe REAL-event-path (--home-gesture-indev-test: lv_indev_read 注入 PRESS/drag/RELEASE)"
 HGINDEV="$BUILD_DIR/hgitest_log.txt"
-if run_headless --home-gesture-indev-test "$HGINDEV"; then ok "主页真实事件路径滑动退出码 0"; else bad "主页真实事件路径滑动退出码非 0"; fi
+if run_scenario home_gesture_indev "$HGINDEV"; then ok "主页真实事件路径滑动退出码 0"; else bad "主页真实事件路径滑动退出码非 0"; fi
 
 echo "==> [16] Cards-page regression (--cards-page-test)"
 CPS="$BUILD_DIR/cpstest_log.txt"
-if run_headless --cards-page-test "$CPS"; then ok "小卡片页退出码 0"; else bad "小卡片页退出码非 0"; fi
+if run_scenario cards_page "$CPS"; then ok "小卡片页退出码 0"; else bad "小卡片页退出码非 0"; fi
 
 echo "==> [17] Cards-page app API regression (--cards-api-test: register/unregister/dedup)"
 CPSAPI="$BUILD_DIR/cpsapi_log.txt"
-if run_headless --cards-api-test "$CPSAPI"; then ok "小卡片 App 注册接口退出码 0"; else bad "小卡片 App 注册接口退出码非 0"; fi
+if run_scenario cards_api "$CPSAPI"; then ok "小卡片 App 注册接口退出码 0"; else bad "小卡片 App 注册接口退出码非 0"; fi
 
 # ── 稳定性 / 渲染诊断 ─────────────────────────────────────────
 echo "==> [18] Stress test (--stress-test: 40 轮生命周期打击，SDL dummy)"
 STRESS="$BUILD_DIR/stresstest_log.txt"
-if run_headless --stress-test "$STRESS"; then ok "压力测试退出码 0（无崩溃/无泄漏）"; else bad "压力测试退出码非 0"; fi
+if run_scenario stress "$STRESS"; then ok "压力测试退出码 0（无崩溃/无泄漏）"; else bad "压力测试退出码非 0"; fi
 
 echo "==> [19] Render diagnostics (--screen-snap / --pixel-probe / --render-check)"
 SNAP="$BUILD_DIR/snaptest_log.txt"
-if run_headless --screen-snap "$SNAP"; then ok "screen-snap 退出码 0"; else bad "screen-snap 退出码非 0"; fi
+if run_scenario screen_snap "$SNAP"; then ok "screen-snap 退出码 0"; else bad "screen-snap 退出码非 0"; fi
 PIXEL="$BUILD_DIR/pixeltest_log.txt"
-if run_headless --pixel-probe "$PIXEL"; then ok "pixel-probe 退出码 0"; else bad "pixel-probe 退出码非 0"; fi
+if run_scenario pixel_probe "$PIXEL"; then ok "pixel-probe 退出码 0"; else bad "pixel-probe 退出码非 0"; fi
 RCHK="$BUILD_DIR/rendercheck_log.txt"
-if run_headless --render-check "$RCHK"; then ok "render-check 退出码 0"; else bad "render-check 退出码非 0"; fi
+if run_scenario render_check "$RCHK"; then ok "render-check 退出码 0"; else bad "render-check 退出码非 0"; fi
 
 # ── issue #3 回归 ─────────────────────────────────────────────
 echo "==> [20] ProfMonitor probe (--profmonitor-probe: 原生 app 启动 + freertos shim 采样/持久化)"
 PMP="$BUILD_DIR/pmprobe_log.txt"
-if run_headless --profmonitor-probe "$PMP"; then ok "ProfMonitor 探针退出码 0"; else bad "ProfMonitor 探针退出码非 0"; fi
+if run_scenario profmonitor "$PMP"; then ok "ProfMonitor 探针退出码 0"; else bad "ProfMonitor 探针退出码非 0"; fi
 
 echo "==> [21] EqSolver regression (--eqsolver-test: 单/多变量求解与结果格式化)"
 EQS="$BUILD_DIR/eqsolvertest_log.txt"
-if run_headless --eqsolver-test "$EQS"; then ok "EqSolver 探针退出码 0"; else bad "EqSolver 探针退出码非 0"; fi
+if run_scenario eqsolver "$EQS"; then ok "EqSolver 探针退出码 0"; else bad "EqSolver 探针退出码非 0"; fi
+
+echo "==> [22] Pure-JSON scenario (scenarios/demo_journal.json: 无 C 代码新增测试)"
+DEMO="$BUILD_DIR/scenario_demo_log.txt"
+if run_scenario demo_journal "$DEMO"; then ok "纯 JSON 场景退出码 0（wait_frames/key/screenshot 动作）"; else bad "纯 JSON 场景退出码非 0"; fi
+
+echo "==> [23] Scenario engine summary contract (SCENARIO <name> pass= fail= audit_errors= frames= rc=)"
+if grep -qE "^SCENARIO [a-z_]+ pass=[0-9]+ fail=[0-9]+ audit_errors=[0-9]+ frames=[0-9]+ rc=0$" "$DEMO"; then
+  ok "场景引擎输出统一摘要行且 rc=0"
+else
+  bad "场景摘要行缺失或格式不符"
+fi
+
+echo "==> [24] 支柱 3 应用热重载 (scenarios/hot_reload.json)"
+HRLOG="$BUILD_DIR/hotreload_log.txt"
+if run_scenario hot_reload "$HRLOG"; then
+  ok "热重载场景退出码 0（重打包/覆盖安装/前台重启）"
+else
+  bad "热重载场景退出码非 0"
+fi
 
 # ── 断言级验证 ────────────────────────────────────────────────
 echo
@@ -214,8 +243,10 @@ grep -q "pass=24 fail=0" "$UIJS" \
   || bad "UI-JS 桥接自测存在失败断言"
 
 echo "-- Shell framework / IME --"
-grep -q "Loaded 8 installed apps" "$LOG" \
-  && ok "开机加载 8 个内置 app（com.cantomk6.*）" \
+# b9bf906 起 texthub eapk 不再打包(fc4dbc8)：干净 fs 是 7 个；旧 build 目录
+# fs 残留 texthub 目录则是 8。兼容两者。
+grep -qE "Loaded [78] installed apps" "$LOG" \
+  && ok "开机加载 7~8 个内置 app（com.cantomk6.*）" \
   || bad "内置 app 加载数量异常"
 grep -qE "\[PluginMgr\] scan done: scanned=[1-9]" "$LOG" \
   && ok "Plugin Manager 开机扫描模拟 SD 发现 .eapk 包" \
@@ -281,6 +312,19 @@ grep -q "profmonitor pass=1 fail=0" "$PMP" \
 grep -q "eqsolver pass=9 fail=0" "$EQS" \
   && ok "EqSolver 9 项断言全过（3x+9=39 -> x = 10 / 多变量线性整数解）" \
   || bad "EqSolver 探针存在失败断言"
+
+echo "-- 支柱 3：应用热重载 --"
+grep -q "^SCENARIO hot_reload pass=[1-9][0-9]* fail=0 audit_errors=0" "$HRLOG" \
+  && ok "热重载场景摘要行 rc=0 且账本无新增错误" \
+  || bad "热重载场景摘要不符"
+
+echo "-- 支柱 1：对象账本（仅 COS_OBJ_AUDIT 构建） --"
+if grep -q "COS_OBJ_AUDIT:STRING=1" "$BUILD_DIR/CMakeCache.txt" 2>/dev/null; then
+  AUD="$BUILD_DIR/auditprobe_log.txt"
+  if run_scenario audit/audit_probe "$AUD"; then ok "对象账本复现探针退出码 0（快乐路径/悬空访问/泄漏）"; else bad "对象账本复现探针退出码非 0"; fi
+else
+  echo "  [SKIP] 当前构建未开启 COS_OBJ_AUDIT"
+fi
 
 echo
 echo "提示：交互式手动测试 -> cd simulator/build && $EXE（需 GUI/桌面环境弹 SDL 窗口）"

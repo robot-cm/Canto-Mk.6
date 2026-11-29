@@ -1,0 +1,17 @@
+{
+  "name": "breach_launch",
+  "desc": "Breach Protocol 启动与结构探针（原 --breach-launch）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_breach_launch"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

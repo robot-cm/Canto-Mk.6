@@ -1,0 +1,17 @@
+{
+  "name": "profmonitor",
+  "desc": "ProfMonitor 启动 + freertos-shim 采样（原 --profmonitor-probe）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_profmonitor_probe"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

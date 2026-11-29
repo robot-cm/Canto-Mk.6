@@ -105,6 +105,52 @@ int sni_context_get_type_index(sni_type_t type)
     return (int)(type - __SNI_HANDLE_RESOURCE_START - 1);
 }
 
+/* Live-context registry. Object Tree Node control blocks reference their
+ * owning context via owner_ctx and can outlive it (program terminated before
+ * the LVGL tree is deleted); sni_context_is_alive() lets those late teardown
+ * paths detect a dangling owner without dereferencing freed memory. */
+typedef struct sni_ctx_reg_node
+{
+    const sni_context_t *ctx;
+    struct sni_ctx_reg_node *next;
+} sni_ctx_reg_node_t;
+
+static sni_ctx_reg_node_t *s_live_ctxs = NULL;
+
+static void _sni_ctx_register(const sni_context_t *ctx)
+{
+    sni_ctx_reg_node_t *node = cos_malloc(sizeof(*node));
+    if (!node)
+        return;
+    node->ctx = ctx;
+    node->next = s_live_ctxs;
+    s_live_ctxs = node;
+}
+
+static void _sni_ctx_unregister(const sni_context_t *ctx)
+{
+    sni_ctx_reg_node_t **pp = &s_live_ctxs;
+    while (*pp)
+    {
+        if ((*pp)->ctx == ctx)
+        {
+            sni_ctx_reg_node_t *dead = *pp;
+            *pp = dead->next;
+            cos_free(dead);
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+bool sni_context_is_alive(const sni_context_t *ctx)
+{
+    for (const sni_ctx_reg_node_t *n = s_live_ctxs; n; n = n->next)
+        if (n->ctx == ctx)
+            return true;
+    return false;
+}
+
 sni_context_t *sni_context_create(void)
 {
     sni_context_t *ctx = cos_malloc_zeroed(sizeof(sni_context_t));
@@ -113,6 +159,7 @@ sni_context_t *sni_context_create(void)
         COS_LOG_E("CREATE: failed to allocate context");
         return NULL;
     }
+    _sni_ctx_register(ctx);
     COS_LOG_D("CREATE context=%p (size=%zu)", ctx, sizeof(sni_context_t));
     return ctx;
 }
@@ -179,6 +226,10 @@ void sni_context_destroy(sni_context_t *ctx)
 
     COS_LOG_D("DESTROY context=%p", (void *)ctx);
     sni_context_dump_counters(ctx);
+
+    /* Unregister BEFORE freeing: late LV_EVENT_DELETE handlers on tree-node
+     * control blocks consult sni_context_is_alive() on this pointer. */
+    _sni_ctx_unregister(ctx);
 
     for (int i = 0; i < SNI_MANAGED_RESOURCE_COUNT; i++)
     {

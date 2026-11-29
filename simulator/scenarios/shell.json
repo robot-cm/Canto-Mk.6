@@ -1,0 +1,17 @@
+{
+  "name": "shell",
+  "desc": "Shell 框架 + 内置 app 加载 + IME 自检（原 --shell-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_shell_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

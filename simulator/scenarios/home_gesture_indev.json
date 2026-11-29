@@ -1,0 +1,17 @@
+{
+  "name": "home_gesture_indev",
+  "desc": "真实 indev 右滑 → 控制中心（原 --home-gesture-indev-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_home_gesture_indev"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

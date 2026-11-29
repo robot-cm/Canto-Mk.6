@@ -1,0 +1,17 @@
+{
+  "name": "notes",
+  "desc": "Notes app 探针（原 --notes-probe）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_notes_probe"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

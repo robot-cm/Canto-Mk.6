@@ -1,0 +1,17 @@
+{
+  "name": "keyboard",
+  "desc": "Shell 键盘 EN/ZH 输入法自检（原 --keyboard-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_keyboard_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}

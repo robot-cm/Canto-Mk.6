@@ -1,0 +1,17 @@
+{
+  "name": "eqsolver",
+  "desc": "cos_eqsolve 格式化/精度电池（原 --eqsolver-test）",
+  "steps": [
+    {
+      "action": "call",
+      "fn": "sim_run_eqsolver_test"
+    }
+  ],
+  "asserts": [
+    {
+      "type": "audit_errors",
+      "op": "==",
+      "value": 0
+    }
+  ]
+}
