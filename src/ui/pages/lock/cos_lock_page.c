@@ -224,10 +224,12 @@ static void _create_lock_ui(_lock_page_ctx_t *ctx, lv_obj_t *parent)
     ctx->keyboard = cos_round_keyboard_create(ctx->root);
     cos_round_keyboard_set_textarea(ctx->keyboard, ctx->textarea);
 
-    /* Focus the textarea and put the cursor at the end so input is ready */
+    /* Focus the textarea and put the cursor at the end so input is ready;
+     * ◀/▶ on the shared keyboard can then move it into earlier digits. */
     if (ctx->textarea && lv_obj_is_valid(ctx->textarea))
     {
-        lv_textarea_set_cursor_pos(ctx->textarea, 0);
+        const char *pwd = lv_textarea_get_text(ctx->textarea);
+        lv_textarea_set_cursor_pos(ctx->textarea, pwd ? (int32_t)strlen(pwd) : 0);
         lv_obj_add_state(ctx->textarea, LV_STATE_FOCUSED);
     }
 }

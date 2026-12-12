@@ -3,7 +3,7 @@
   "name": "Calculator",
   "version": "1.0.0",
   "author": "EraShaperAVM",
-  "description": "Calculator: STD (+ - * /) / ADV (+ pow, mod, sqrt, sin/cos/tan)",
+  "description": "Calculator: 1 numeric page + 4 symbol pages (arithmetic/functions/logic/bitwise)",
   "minApiLevel": 0,
   "targetApiLevel": 0,
   "background": false

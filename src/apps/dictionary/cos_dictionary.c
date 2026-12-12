@@ -1183,6 +1183,12 @@ static void _build_ui(cos_activity_t *act)
     lv_textarea_set_placeholder_text(s_ta, "search in ecdict");
     lv_obj_set_style_text_font(s_ta, &lv_font_montserrat_14, 0);
     lv_obj_set_style_text_font(s_ta, &lv_font_montserrat_14, LV_PART_TEXTAREA_PLACEHOLDER);
+    /* 显式光标样式: remove_style_all() 会连同主题光标样式一起清掉 */
+    lv_obj_set_style_bg_opa(s_ta, LV_OPA_TRANSP, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_width(s_ta, 1, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_side(s_ta, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_color(s_ta, lv_color_white(), LV_PART_CURSOR | LV_STATE_FOCUSED);
+    lv_obj_set_style_border_opa(s_ta, LV_OPA_COVER, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_textarea_set_one_line(s_ta, true);
     lv_textarea_set_max_length(s_ta, 48);
     lv_textarea_set_cursor_click_pos(s_ta, true);

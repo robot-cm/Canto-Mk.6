@@ -60,7 +60,8 @@ cos_keyboard_mode_t cos_keyboard_get_mode(lv_obj_t *kb);
 /**
  * @brief Programmatically "press" a key. Key strings:
  *        "a".."z" letters, " " space, "BACK" backspace, "ENTER" enter,
- *        "MODE" toggle EN/ZH, "1".."9" select candidate (ZH) or digit (EN).
+ *        "MODE" toggle EN/ZH, "LEFT"/"RIGHT" move cursor,
+ *        "1".."9" select candidate (ZH) or digit (EN).
  *        Primarily for headless testing; the on-screen buttons call it too.
  */
 void cos_keyboard_send_key(lv_obj_t *kb, const char *key);

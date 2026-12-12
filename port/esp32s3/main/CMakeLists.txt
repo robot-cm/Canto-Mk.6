@@ -59,6 +59,11 @@ endif()
 #   注意:不复用 COS_USB_MSC_APP_ENABLE —— 否则关掉 Spotify 会顺带删掉 U 盘
 #   功能,违反最小影响原则。二者各自独立。
 #   TinyUSB Host 侧(Audio 类)复用同一 espressif__tinyusb 组件。
+#
+#   ⚠ CACHE 变量只在"缓存里还没有该值"时写入默认值。已构建过的 build/ 目录
+#     会永久保留旧值(例如以前的 1),此时改这里的默认值**不会**生效。
+#     要按默认(关闭)构建,请删除 build/(或 sdkconfig 相关的 CMakeCache.txt),
+#     或显式传 -DCOS_USB_UAC_APP_ENABLE=0。
 set(COS_USB_UAC_APP_ENABLE 0 CACHE STRING "Enable USB UAC Spotify App (1=on, 0=off)")
 if(COS_USB_UAC_APP_ENABLE)
     # UAC Host 需要 usb(usb_new_phy) + hal(PHY 归还);tinyusb 已在 MSC 分支
@@ -70,6 +75,8 @@ endif()
 #   可选 App,**默认不编入固件**(0)。置 1 才编译 src/apps/profmonitor/。
 #   功能本身是"运行时 App"(用户从 App 列表打开/关闭)。此开关用于"是否
 #   存在于固件":关闭时 App 不出现在 App 页,相关代码一行不编译。
+#   ⚠ 同样是 CACHE 变量:已存在的 build/ 会保留旧值,改默认值不生效时请删
+#     build/ 或显式传 -DCOS_PROFMONITOR_APP_ENABLE=0。
 set(COS_PROFMONITOR_APP_ENABLE 0 CACHE STRING "Enable ProfMonitor App (1=on, 0=off)")
 
 # ── Video App:帧率预测日志 ─────────────────────────────────
@@ -90,6 +97,7 @@ idf_component_register(
         "cos_usb_msc_descriptors.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_delete.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_fm.c"
+        "${COS_ROOT}/resources/images/icon/cos_icon_drawback.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_star.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_position.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_search.c"
@@ -115,13 +123,15 @@ if(NOT COS_USB_UAC_APP_ENABLE)
     list(FILTER COS_CORE_SRCS EXCLUDE REGEX "/src/apps/spotify/")
     message(STATUS "[CantoMk6] App com.cantomk6.spotify  : DISABLED")
 else()
-    message(STATUS "[CantoMk6] App com.cantomk6.spotify  : ENABLED")
+    message(STATUS "[CantoMk6] App com.cantomk6.spotify  : ENABLED"
+            "(cached; 关闭请 idf.py -DCOS_USB_UAC_APP_ENABLE=0 build 或删除 build/)")
 endif()
 if(NOT COS_PROFMONITOR_APP_ENABLE)
     list(FILTER COS_CORE_SRCS EXCLUDE REGEX "/src/apps/profmonitor/")
     message(STATUS "[CantoMk6] App com.cantomk6.profmonitor: DISABLED")
 else()
-    message(STATUS "[CantoMk6] App com.cantomk6.profmonitor: ENABLED")
+    message(STATUS "[CantoMk6] App com.cantomk6.profmonitor: ENABLED"
+            "(cached; 关闭请 idf.py -DCOS_PROFMONITOR_APP_ENABLE=0 build 或删除 build/)")
 endif()
 
 # ── cJSON(源码直接编入,根 CMake 用静态库) ──────────────

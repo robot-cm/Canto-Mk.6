@@ -122,6 +122,11 @@ static cos_result_t _cos_app_order_load(void)
             if (cos_sys_app_id_list[i])
                 cJSON_AddItemToArray(app_order_json, cJSON_CreateString(cos_sys_app_id_list[i]));
         }
+        for (int i = 0; i < COS_NATIVE_APP_LAST; i++)
+        {
+            if (cos_native_app_id_list[i])
+                cJSON_AddItemToArray(app_order_json, cJSON_CreateString(cos_native_app_id_list[i]));
+        }
         return _cos_app_order_save();
     }
 
@@ -144,6 +149,27 @@ static cos_result_t _cos_app_order_load(void)
         if (!has_sys)
         {
             cJSON_AddItemToArray(app_order_json, cJSON_CreateString(sys_id));
+            _cos_app_order_save();
+        }
+    }
+    for (int i = 0; i < COS_NATIVE_APP_LAST; i++)
+    {
+        const char *native_id = cos_native_app_id_list[i];
+        if (!native_id)
+            continue;
+        bool has_native = false;
+        cJSON *item = NULL;
+        cJSON_ArrayForEach(item, app_order_json)
+        {
+            if (cJSON_IsString(item) && strcmp(item->valuestring, native_id) == 0)
+            {
+                has_native = true;
+                break;
+            }
+        }
+        if (!has_native)
+        {
+            cJSON_AddItemToArray(app_order_json, cJSON_CreateString(native_id));
             _cos_app_order_save();
         }
     }

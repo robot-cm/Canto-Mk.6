@@ -3,9 +3,15 @@
  *
  * 适配 240x240 圆屏, 键盘占屏幕下半部分半圆:
  *   - 键区为半圆内嵌矩形(不铺满半圆), 4 行 x 5 列
- *   - 矩形左右两侧各一个翻页箭头(查看 QWERTY/符号 的左右两页)
- *   - 右箭头下方是输入法切换键(英文→符号→数字 循环)
- *   - 支持 EN(两页) / SYM(两页) / NUM(单页) 三种输入法
+ *   - 键区**顶部**一个翻页按钮(查看 QWERTY/符号 的多页), 点击循环:
+ *     最后一页再点回到第一页, 单页模式(数字)时置灰
+ *   - 键区右侧是输入法切换键(英文→符号→数字 循环)
+ *   - 控制行提供 ◀/▶ 光标移动, 可移动到已有文本中间再插入或修改
+ *   - 支持 EN(两页) / SYM(三页) / NUM(单页) 三种输入法
+ *
+ * 布局演进: 翻页原为键区左右两侧各一个 18x18 箭头(§_ARROW_L_X/_ARROW_R_X)。
+ * 圆屏两侧弧线处可用宽度本就很窄, 两个小箭头既难按又破坏对称; 现合并为
+ * 顶部居中的单个按钮, 并附带"第 N/M 页"提示, 状态一目了然。
  */
 
 #include "cos_round_keyboard.h"
@@ -20,24 +26,37 @@
 
 #define COS_LOG_TAG "RoundKB"
 
-/* ── 布局常量(240x240 圆屏, 键盘占下半圆 y=120~240) ── */
+/* ── 布局常量(240x240 圆屏, 键盘占下半圆 y=120~240) ──
+ *
+ * 纵向分配(根容器高 120, 贴底):
+ *   y  4.. 20   顶部翻页按钮(高 16, 居中, 水平 64 宽)
+ *   y 22..110   键区矩形 148x88 (下移 14px 给顶部按钮让位)
+ *
+ * 圆屏在该区间仍很宽(根容器 y=4 对应屏幕 y=124, 距圆心仅 4px,
+ * 可用宽度约 240), 所以顶部按钮不会被圆弧裁掉。 */
 #define _RKB_H      120  /* 键盘总高(下半屏) */
 #define _AREA_W     148  /* 键区矩形宽 */
 #define _AREA_H     88   /* 键区矩形高 */
 #define _AREA_X     46   /* 键区 x=(240-148)/2 */
-#define _AREA_Y     8    /* 键区距键盘顶部 */
+#define _AREA_Y     22   /* 键区距键盘顶部(原 8, 下移给顶部按钮让位) */
 #define _KEY_W      27   /* 字母/数字/符号键宽 */
 #define _KEY_H      18   /* 字母/数字/符号键高 */
 #define _KEY_GAP    2
 #define _ROW_H      (_KEY_H + _KEY_GAP)      /* 字母行行高 20 */
 #define _CTRL_Y     66                       /* 第4行(控制/候选) y */
 #define _CTRL_H     22                       /* 第4行键高 */
-#define _ARROW_W    18
-#define _ARROW_H    18
-#define _ARROW_L_X  22   /* 左箭头 x */
-#define _ARROW_R_X  196  /* 右箭头/模式键 x */
-#define _ARROW_Y    32   /* 箭头 y */
-#define _MODE_Y     58   /* 模式键 y(右箭头下方) */
+
+/* 顶部翻页按钮: 单个, 键区正上方居中 */
+#define _PAGE_BTN_W   64                     /* 按钮宽(含箭头+"1/2"提示) */
+#define _PAGE_BTN_H   16                     /* 按钮高 */
+#define _PAGE_BTN_X   ((240 - _PAGE_BTN_W) / 2)   /* 水平居中 = 88 */
+#define _PAGE_BTN_Y   4                      /* 距根容器顶部 */
+
+/* 输入法切换键: 贴键区右侧外沿(原在右箭头下方, 箭头移除后上移) */
+#define _MODE_W      18
+#define _MODE_H      20
+#define _MODE_X      (_AREA_X + _AREA_W + 6) /* 键区右侧留 6px 间隙 = 200 */
+#define _MODE_Y      (_AREA_Y + (_AREA_H - _MODE_H) / 2)   /* 键区垂直居中 = 56 */
 
 /* ── 键定义: EN 两页 / 数字 / 符号两页 ── */
 static const char *const _EN_P0[15] = {"q", "w", "e", "r", "t", "a", "s", "d", "f", "g", "z", "x", "c", "v", "b"};
@@ -49,6 +68,8 @@ static const char *const _SYM_P1[15] = {"?", "+", "=", "-", "_", ";", ":", "'", 
 static const char *const _SYM_P2[15] = {"<", ">", "<=", ">=", "=", "(", ")", "{", "}", "[", "]", "^", "_", "+", "-"};
 
 /* 控制键标记 */
+#define _CTRL_LEFT  "@left"
+#define _CTRL_RIGHT "@right"
 #define _CTRL_BACK  "@back"
 #define _CTRL_SPACE "@space"
 #define _CTRL_OK    "@ok"
@@ -56,8 +77,8 @@ static const char *const _SYM_P2[15] = {"<", ">", "<=", ">=", "=", "(", ")", "{"
 typedef struct
 {
     lv_obj_t *key_area;
-    lv_obj_t *left_arrow;
-    lv_obj_t *right_arrow;
+    lv_obj_t *page_btn;    /* 顶部合并后的翻页按钮(替代原左右两个箭头) */
+    lv_obj_t *page_label;  /* 按钮内文字: 箭头 + "N/M" 页码提示 */
     lv_obj_t *mode_btn;
     lv_obj_t *ta;
     cos_rkb_mode_t mode;
@@ -67,6 +88,7 @@ typedef struct
 /* 前向声明(重建函数早于回调定义) */
 static void _rkb_char_cb(lv_event_t *e);
 static void _rkb_ctrl_cb(lv_event_t *e);
+static void _rkb_update_page_btn(rkb_t *ctx);   /* 定义在 _rkb_rebuild 之后 */
 
 /* ── 工具函数 ── */
 
@@ -129,13 +151,18 @@ static lv_obj_t *_rkb_make_key_at(lv_obj_t *area, int x, int y, int w, int h,
 
 static void _rkb_make_ctrl_row(rkb_t *ctx)
 {
-    /* [⌫ 32] [空格 48] [确定 32] 居中 */
-    int x = (_AREA_W - 112) / 2;
-    _rkb_make_key_at(ctx->key_area, x, _CTRL_Y, 32, _CTRL_H, LV_SYMBOL_BACKSPACE,
+    /* [◀ 24] [▶ 24] [⌫ 26] [空格 32] [确定 26] 居中 */
+    /* 总宽 24+24+26+32+26 + 4*3 间隙 = 144, 键区内左右各留 2px */
+    int x = 2;
+    _rkb_make_key_at(ctx->key_area, x, _CTRL_Y, 24, _CTRL_H, LV_SYMBOL_LEFT,
+                     _rkb_ctrl_cb, _CTRL_LEFT, false);
+    _rkb_make_key_at(ctx->key_area, x + 27, _CTRL_Y, 24, _CTRL_H, LV_SYMBOL_RIGHT,
+                     _rkb_ctrl_cb, _CTRL_RIGHT, false);
+    _rkb_make_key_at(ctx->key_area, x + 54, _CTRL_Y, 26, _CTRL_H, LV_SYMBOL_BACKSPACE,
                      _rkb_ctrl_cb, _CTRL_BACK, false);
-    _rkb_make_key_at(ctx->key_area, x + 34, _CTRL_Y, 48, _CTRL_H, "_",
+    _rkb_make_key_at(ctx->key_area, x + 83, _CTRL_Y, 32, _CTRL_H, "_",
                      _rkb_ctrl_cb, _CTRL_SPACE, false);
-    _rkb_make_key_at(ctx->key_area, x + 84, _CTRL_Y, 32, _CTRL_H, LV_SYMBOL_OK,
+    _rkb_make_key_at(ctx->key_area, x + 118, _CTRL_Y, 26, _CTRL_H, LV_SYMBOL_OK,
                      _rkb_ctrl_cb, _CTRL_OK, false);
 }
 
@@ -186,22 +213,34 @@ static void _rkb_rebuild(rkb_t *ctx)
     }
 
     _rkb_make_ctrl_row(ctx);
+
+    /* 键区内容随页切换, 顶部按钮的"N/M"与可用性要同步刷新 */
+    _rkb_update_page_btn(ctx);
 }
 
-/* ── 箭头禁用状态(数字模式单页无翻页) ── */
-
-static void _rkb_update_arrows(rkb_t *ctx)
+/* ── 顶部翻页按钮的文案与禁用状态 ──
+ *
+ * 单页模式(数字)没有任何"其余部分"可看, 按钮置灰; 多页模式显示
+ * "▶ N/M" 让用户知道还能翻几页(循环切换时 N 在 1..M 间回绕)。 */
+static void _rkb_update_page_btn(rkb_t *ctx)
 {
-    if (ctx->mode == COS_RKB_MODE_NUM)
+    int npages = _rkb_mode_pages(ctx->mode);
+
+    if (ctx->page_label)
     {
-        lv_obj_add_state(ctx->left_arrow, LV_STATE_DISABLED);
-        lv_obj_add_state(ctx->right_arrow, LV_STATE_DISABLED);
+        if (npages > 1)
+            lv_label_set_text_fmt(ctx->page_label, "%s %d/%d",
+                                  LV_SYMBOL_RIGHT, (int)ctx->page + 1, npages);
+        else
+            lv_label_set_text_fmt(ctx->page_label, "%s 1/1", LV_SYMBOL_RIGHT);
     }
+
+    if (!ctx->page_btn)
+        return;
+    if (npages <= 1)
+        lv_obj_add_state(ctx->page_btn, LV_STATE_DISABLED);
     else
-    {
-        lv_obj_remove_state(ctx->left_arrow, LV_STATE_DISABLED);
-        lv_obj_remove_state(ctx->right_arrow, LV_STATE_DISABLED);
-    }
+        lv_obj_remove_state(ctx->page_btn, LV_STATE_DISABLED);
 }
 
 /* ── 事件回调 ── */
@@ -225,7 +264,17 @@ static void _rkb_ctrl_cb(lv_event_t *e)
     if (!tag || !ctx)
         return;
 
-    if (strcmp(tag, _CTRL_BACK) == 0)
+    if (strcmp(tag, _CTRL_LEFT) == 0)
+    {
+        if (ctx->ta)
+            lv_textarea_cursor_left(ctx->ta);
+    }
+    else if (strcmp(tag, _CTRL_RIGHT) == 0)
+    {
+        if (ctx->ta)
+            lv_textarea_cursor_right(ctx->ta);
+    }
+    else if (strcmp(tag, _CTRL_BACK) == 0)
     {
         if (ctx->ta)
         {
@@ -245,19 +294,19 @@ static void _rkb_ctrl_cb(lv_event_t *e)
     }
 }
 
-static void _rkb_arrow_cb(lv_event_t *e)
+/* 顶部翻页按钮: 往"下一页"走; 到最后一页后继续点击回到第一页(循环)。
+ * 单页模式直接忽略(按钮此时已置灰, 这里再兜底一次)。 */
+static void _rkb_page_cb(lv_event_t *e)
 {
     lv_obj_t *btn = lv_event_get_target(e);
     lv_obj_t *root = lv_obj_get_parent(btn);
     rkb_t *ctx = root ? (rkb_t *)lv_obj_get_user_data(root) : NULL;
-    if (!ctx || ctx->mode == COS_RKB_MODE_NUM)
+    if (!ctx)
         return;
     int npages = _rkb_mode_pages(ctx->mode);
-    /* 左箭头(user_data==1)上一页, 右箭头下一页, 循环翻页 */
-    if ((intptr_t)lv_obj_get_user_data(btn) == 1)
-        ctx->page = (ctx->page - 1 + npages) % npages;
-    else
-        ctx->page = (ctx->page + 1) % npages;
+    if (npages <= 1)
+        return;                       /* 只有一页, 无"其余部分"可切换 */
+    ctx->page = (uint8_t)(((int)ctx->page + 1) % npages);   /* 末页 → 第一页 */
     _rkb_rebuild(ctx);
 }
 
@@ -275,8 +324,7 @@ static void _rkb_mode_cb(lv_event_t *e)
     if (l)
         lv_label_set_text(l, _mode_text(ctx->mode));
 
-    _rkb_update_arrows(ctx);
-    _rkb_rebuild(ctx);
+    _rkb_rebuild(ctx);          /* 内部会刷新顶部按钮的页码/禁用态 */
 }
 
 static void _rkb_delete_cb(lv_event_t *e)
@@ -316,38 +364,25 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     lv_obj_set_style_border_width(ctx->key_area, 0, 0);
     lv_obj_set_style_pad_all(ctx->key_area, 0, 0);
 
-    /* 左右翻页箭头 + 输入法切换键 */
-    ctx->left_arrow = lv_button_create(root);
-    lv_obj_set_pos(ctx->left_arrow, _ARROW_L_X, _ARROW_Y);
-    lv_obj_set_size(ctx->left_arrow, _ARROW_W, _ARROW_H);
-    lv_obj_set_style_bg_color(ctx->left_arrow, lv_color_hex(0x2A2F38), 0);
-    lv_obj_set_style_radius(ctx->left_arrow, 6, 0);
-    lv_obj_set_style_border_width(ctx->left_arrow, 0, 0);
-    lv_obj_set_style_pad_all(ctx->left_arrow, 0, 0);
-    lv_obj_set_style_text_color(ctx->left_arrow, lv_color_white(), 0);
-    lv_obj_set_user_data(ctx->left_arrow, (void *)(intptr_t)1);
-    lv_obj_add_event_cb(ctx->left_arrow, _rkb_arrow_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *l_arrow = lv_label_create(ctx->left_arrow);
-    lv_label_set_text(l_arrow, LV_SYMBOL_LEFT);
-    lv_obj_center(l_arrow);
+    /* 顶部翻页按钮: 键区正上方居中, 单个按钮循环切换键盘其余部分 */
+    ctx->page_btn = lv_button_create(root);
+    lv_obj_set_pos(ctx->page_btn, _PAGE_BTN_X, _PAGE_BTN_Y);
+    lv_obj_set_size(ctx->page_btn, _PAGE_BTN_W, _PAGE_BTN_H);
+    lv_obj_set_style_bg_color(ctx->page_btn, lv_color_hex(0x2A2F38), 0);
+    lv_obj_set_style_radius(ctx->page_btn, 8, 0);
+    lv_obj_set_style_border_width(ctx->page_btn, 0, 0);
+    lv_obj_set_style_pad_all(ctx->page_btn, 0, 0);
+    lv_obj_set_style_text_color(ctx->page_btn, lv_color_white(), 0);
+    lv_obj_add_event_cb(ctx->page_btn, _rkb_page_cb, LV_EVENT_CLICKED, NULL);
+    ctx->page_label = lv_label_create(ctx->page_btn);
+    lv_label_set_text(ctx->page_label, LV_SYMBOL_RIGHT);
+    cos_label_set_font_size(ctx->page_label, COS_FONT_SIZE_EXTRA_SMALL);
+    lv_obj_center(ctx->page_label);
 
-    ctx->right_arrow = lv_button_create(root);
-    lv_obj_set_pos(ctx->right_arrow, _ARROW_R_X, _ARROW_Y);
-    lv_obj_set_size(ctx->right_arrow, _ARROW_W, _ARROW_H);
-    lv_obj_set_style_bg_color(ctx->right_arrow, lv_color_hex(0x2A2F38), 0);
-    lv_obj_set_style_radius(ctx->right_arrow, 6, 0);
-    lv_obj_set_style_border_width(ctx->right_arrow, 0, 0);
-    lv_obj_set_style_pad_all(ctx->right_arrow, 0, 0);
-    lv_obj_set_style_text_color(ctx->right_arrow, lv_color_white(), 0);
-    lv_obj_set_user_data(ctx->right_arrow, (void *)(intptr_t)2);
-    lv_obj_add_event_cb(ctx->right_arrow, _rkb_arrow_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_t *r_arrow = lv_label_create(ctx->right_arrow);
-    lv_label_set_text(r_arrow, LV_SYMBOL_RIGHT);
-    lv_obj_center(r_arrow);
-
+    /* 输入法切换键: 贴键区右侧(原在右箭头下方) */
     ctx->mode_btn = lv_button_create(root);
-    lv_obj_set_pos(ctx->mode_btn, _ARROW_R_X, _MODE_Y);
-    lv_obj_set_size(ctx->mode_btn, _ARROW_W, 20);
+    lv_obj_set_pos(ctx->mode_btn, _MODE_X, _MODE_Y);
+    lv_obj_set_size(ctx->mode_btn, _MODE_W, _MODE_H);
     lv_obj_set_style_bg_color(ctx->mode_btn, lv_color_hex(0x2A2F38), 0);
     lv_obj_set_style_radius(ctx->mode_btn, 6, 0);
     lv_obj_set_style_border_width(ctx->mode_btn, 0, 0);
@@ -360,16 +395,20 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     cos_label_set_font_size(m_label, COS_FONT_SIZE_EXTRA_SMALL);
     lv_obj_center(m_label);
 
-    _rkb_update_arrows(ctx);
-    _rkb_rebuild(ctx);
+    _rkb_rebuild(ctx);          /* 内部会刷新顶部按钮的页码/禁用态 */
     return root;
 }
 
 void cos_round_keyboard_set_textarea(lv_obj_t *kb, lv_obj_t *ta)
 {
     rkb_t *ctx = kb ? (rkb_t *)lv_obj_get_user_data(kb) : NULL;
-    if (ctx)
-        ctx->ta = ta;
+    if (!ctx)
+        return;
+    ctx->ta = ta;
+    /* 绑定即聚焦: textarea 的 LV_PART_CURSOR 只在 FOCUSED 下显示,
+     * 这样所有使用共用键盘的输入框都能立即看到光标。 */
+    if (ta && lv_obj_is_valid(ta))
+        lv_obj_add_state(ta, LV_STATE_FOCUSED);
 }
 
 void cos_round_keyboard_set_mode(lv_obj_t *kb, cos_rkb_mode_t mode)
@@ -382,8 +421,7 @@ void cos_round_keyboard_set_mode(lv_obj_t *kb, cos_rkb_mode_t mode)
     lv_obj_t *l = lv_obj_get_child(ctx->mode_btn, 0);
     if (l)
         lv_label_set_text(l, _mode_text(mode));
-    _rkb_update_arrows(ctx);
-    _rkb_rebuild(ctx);
+    _rkb_rebuild(ctx);          /* 内部会刷新顶部按钮的页码/禁用态 */
 }
 
 cos_rkb_mode_t cos_round_keyboard_get_mode(lv_obj_t *kb)
@@ -397,7 +435,11 @@ void cos_round_keyboard_send_key(lv_obj_t *kb, const char *key)
     rkb_t *ctx = kb ? (rkb_t *)lv_obj_get_user_data(kb) : NULL;
     if (!ctx || !key || !ctx->ta)
         return;
-    if (strcmp(key, "@back") == 0)
+    if (strcmp(key, "@left") == 0)
+        lv_textarea_cursor_left(ctx->ta);
+    else if (strcmp(key, "@right") == 0)
+        lv_textarea_cursor_right(ctx->ta);
+    else if (strcmp(key, "@back") == 0)
         lv_textarea_delete_char(ctx->ta);
     else if (strcmp(key, "@space") == 0)
         lv_textarea_add_char(ctx->ta, ' ');

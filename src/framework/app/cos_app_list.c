@@ -28,6 +28,7 @@
 #include "cos_flash_light.h"
 #include "cos_album.h"
 #include "cos_texthub.h"
+#include "cos_notepad.h"
 #include "cos_video.h"
 #include "cos_dictionary.h"
 #if defined(CONFIG_PROFMONITOR_APP_ENABLE) && CONFIG_PROFMONITOR_APP_ENABLE
@@ -59,6 +60,7 @@ extern const lv_image_dsc_t cos_icon_spotify;
 #include "cos_overlay_layer.h"
 #include "cos_bg_indicator.h"
 #include "ui/system/cos_round_clip.h"
+#include "ui/framework/display/cos_display_profile.h"
 #if COS_ENABLE_TEST_APP
 #include "cos_test.h"
 #endif
@@ -105,6 +107,9 @@ const cos_sys_app_entry_t cos_sys_app_entry_list[COS_SYS_APP_LAST] = {cos_settin
 
 /* Native C apps: registered with a real app id (like plugins), shown in the
  * App page, launched via a C entry function. */
+/* The three native-app arrays below MUST stay in the exact same order as
+ * cos_native_app_id_t, including all #if blocks. Icon special-cases in
+ * _app_list_resolve_icon() compare against those enum indices. */
 const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
     "com.cantomk6.album",
     "com.cantomk6.texthub",
@@ -120,6 +125,7 @@ const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
     "com.cantomk6.profmonitor",
 #endif
     "com.cantomk6.eqsolver",
+    "com.cantomk6.notepad",
 };
 
 const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
@@ -137,6 +143,7 @@ const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
     COS_IMG_PROFMONITOR,
 #endif
     COS_IMG_EQSOLVER,
+    COS_IMG_TEXTHUB,   /* notepad reuses the Texthub icon */
 };
 
 const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
@@ -154,6 +161,7 @@ const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
     cos_profmonitor_enter,
 #endif
     cos_eqsolver_enter,
+    cos_notepad_enter,
 };
 
 static void _app_list_on_resueme(cos_activity_t *a);
@@ -185,24 +193,24 @@ typedef struct
     bool background;
 } app_launch_ctx_t;
 
-/* Paged app grid: each page shows 6 icons; swipe left/right flips between
- * pages. Up to 4 pages (24 apps) are supported.
- * Layout is a true honeycomb: the 6 icons per page are staggered as 2-3-1
- * (top row 2 icons nested between the middle row's 3 icons, bottom row 1
- * centered). Row gap is kept smaller than the column gap so neighbours nest
- * vertically like a hex grid; every row is centered on the round 240x240
- * screen and never exceeds the circle clipping. */
-#define _APP_GRID_PAGE_SIZE     7
-#define _APP_GRID_COL_COUNT     3
-#define _APP_GRID_ROW_COUNT     3
+/* Paged app grid: each page shows 4 icons in a centered 2x2 grid; swipe or
+ * use the side arrows to flip pages. Up to 6 pages (24 apps) are supported.
+ * Geometry is derived from cos_display_profile_t so the same layout works on
+ * round, square and rectangular panels. */
+#define _APP_GRID_PAGE_SIZE     4
+#define _APP_GRID_COL_COUNT     2
+#define _APP_GRID_ROW_COUNT     2
 #define _APP_GRID_MAX_ICONS     24
-#define _APP_GRID_ICON_SIZE     50
-#define _APP_GRID_COL_GAP       58
-#define _APP_GRID_ROW_GAP       50
+#define _APP_GRID_ICON_DP       56
+#define _APP_GRID_COL_GAP_DP    10
 
-/* Pager arrow buttons (RemixIcon glyphs, see cos_icon.h / RemixIcon.c). */
-#define _APP_ARROW_SIZE         30
-#define _APP_ARROW_PAD_X        6
+/* Pager arrow buttons (RemixIcon glyphs, see cos_icon.h / RemixIcon.c).
+ * Inset from the safe area (not the raw framebuffer edge) keeps the enlarged
+ * hit target fully inside the visible round/square area. */
+#define _APP_ARROW_W_DP         40
+#define _APP_ARROW_H_DP         56
+#define _APP_ARROW_INSET_DP     4
+#define _APP_ARROW_EXT_CLICK    4
 
 typedef struct
 {
@@ -210,10 +218,87 @@ typedef struct
     char *app_id;
 } _app_grid_icon_ctx_t;
 
+typedef struct
+{
+    int32_t icon_size;
+    int32_t cx[_APP_GRID_COL_COUNT];
+    int32_t cy[_APP_GRID_ROW_COUNT];
+    int32_t arrow_w;
+    int32_t arrow_h;
+    int32_t arrow_left_x;
+    int32_t arrow_right_x;
+    int32_t arrow_y;
+} _app_grid_geometry_t;
+
 static cos_card_pager_t *_app_list_pager = NULL;
 static lv_obj_t *_app_icon_cache[_APP_GRID_MAX_ICONS];
 static lv_obj_t *_app_arrow_prev = NULL;
 static lv_obj_t *_app_arrow_next = NULL;
+static cos_display_profile_t _app_list_profile;
+static _app_grid_geometry_t _app_list_geometry;
+
+/* Build a profile from the live display instead of assuming the 240x240
+ * round reference. This is the embedded equivalent of a responsive layout. */
+static cos_display_profile_t _app_list_profile_from_display(void)
+{
+    lv_display_t *disp = lv_display_get_default();
+    int w = disp ? lv_display_get_horizontal_resolution(disp) : COS_DISPLAY_WIDTH;
+    int h = disp ? lv_display_get_vertical_resolution(disp) : COS_DISPLAY_HEIGHT;
+    if (w <= 0) w = COS_DISPLAY_WIDTH;
+    if (h <= 0) h = COS_DISPLAY_HEIGHT;
+
+    float ar = (float)w / (float)h;
+    cos_display_shape_t shape;
+    if (w == h)
+        shape = COS_DISPLAY_SHAPE_CIRCLE;
+    else if (ar >= 0.82f && ar <= 1.22f)
+        shape = COS_DISPLAY_SHAPE_SQUARE;
+    else
+        shape = COS_DISPLAY_SHAPE_RECTANGLE;
+    return cos_display_profile_create(shape, w, h);
+}
+
+/* Centered 2x2 icon cluster + enlarged arrows inset from the safe area. */
+static _app_grid_geometry_t _app_list_geometry_from_profile(const cos_display_profile_t *p)
+{
+    _app_grid_geometry_t g;
+    float aw = cos_dp(p, _APP_ARROW_W_DP);
+    float ah = cos_dp(p, _APP_ARROW_H_DP);
+    float inset = cos_dp(p, _APP_ARROW_INSET_DP);
+    float col_gap = cos_dp(p, _APP_GRID_COL_GAP_DP);
+
+    g.arrow_w = (int32_t)(aw + 0.5f);
+    g.arrow_h = (int32_t)(ah + 0.5f);
+    g.arrow_y = (int32_t)(p->center_y + 0.5f);
+    g.arrow_left_x = (int32_t)(p->safe_x + aw * 0.5f + inset + 0.5f);
+    g.arrow_right_x = (int32_t)(p->safe_x + p->safe_w - aw * 0.5f - inset + 0.5f);
+
+    float inner_l = g.arrow_left_x + aw * 0.5f + inset;
+    float inner_r = g.arrow_right_x - aw * 0.5f - inset;
+    float inner_w = inner_r - inner_l;
+    if (inner_w < 96.0f)
+        inner_w = 96.0f;
+
+    float icon = cos_dp(p, _APP_GRID_ICON_DP);
+    float by_w = (inner_w - col_gap) / _APP_GRID_COL_COUNT;
+    float by_h = (p->safe_h - cos_dp(p, 48)) / _APP_GRID_ROW_COUNT;
+    if (icon > by_w) icon = by_w;
+    if (icon > by_h) icon = by_h;
+    if (icon < 24.0f) icon = 24.0f;
+    g.icon_size = (int32_t)(icon + 0.5f);
+
+    for (int col = 0; col < _APP_GRID_COL_COUNT; col++)
+    {
+        g.cx[col] = (int32_t)(p->center_x
+                       + (col - (_APP_GRID_COL_COUNT - 1) * 0.5f)
+                             * inner_w / _APP_GRID_COL_COUNT
+                       + 0.5f);
+    }
+    float row_span = p->safe_h * 0.20f;
+    g.cy[0] = (int32_t)(p->center_y - row_span + 0.5f);
+    g.cy[1] = (int32_t)(p->center_y + row_span + 0.5f);
+    return g;
+}
 
 /* Function Implementations -----------------------------------*/
 static void _app_grid_icon_clicked_cb(lv_event_t *e);
@@ -1310,11 +1395,7 @@ static void _register_anim_routes_once(void)
 
 /************************** Refresh App List **************************/
 /**
- * @brief Refresh app list - using bubble_grid
- * @param bubble_grid App list's bubble_grid object
- */
-/**
- * @brief Append one icon to the paged grid, starting a new page every 6 icons.
+ * @brief Append one icon to the paged 2x2 grid, four icons per page.
  */
 static void _app_list_append_icon(cos_card_pager_t *cp,
                                   lv_obj_t **cur_page,
@@ -1327,7 +1408,7 @@ static void _app_list_append_icon(cos_card_pager_t *cp,
         return;
     }
 
-    /* Start a new page every 7 icons (3 rows: 2-3-2). */
+    /* Start a new page every 4 icons (2 rows x 2 cols). */
     if (*icon_index % _APP_GRID_PAGE_SIZE == 0)
     {
         *cur_page = cos_card_pager_create_page(cp);
@@ -1344,35 +1425,22 @@ static void _app_list_append_icon(cos_card_pager_t *cp,
     }
 
     uint32_t slot = *icon_index % _APP_GRID_PAGE_SIZE;
-    /* Icon slot table (rows 2-3-2, columns 0-based per row):
-     *   top    : [0][1]
-     *   middle : [0][1][2]
-     *   bottom : [0][1]
-     * Every row is horizontally centered so the cluster reads as a balanced
-     * 2-3-2 grid instead of a skewed honeycomb. */
-    static const int8_t _hc_row_of[7] = {0, 0, 1, 1, 1, 2, 2};
-    static const int8_t _hc_col_of[7] = {0, 1, 0, 1, 2, 0, 1};
-    static const int8_t _hc_row_icons[3] = {2, 3, 2};
-    int32_t row = _hc_row_of[slot];
-    int32_t col = _hc_col_of[slot];
-    int32_t row_icons = _hc_row_icons[row];
-    /* Center the row horizontally: each row's icon centers are spread by the
-     * column gap and the whole row is shifted so its midpoint sits at 120. */
-    int32_t cx = COS_DISPLAY_WIDTH / 2
-                 + col * _APP_GRID_COL_GAP
-                 - (row_icons * _APP_GRID_COL_GAP / 2 - _APP_GRID_COL_GAP / 2);
-    int32_t cy = (COS_DISPLAY_HEIGHT - (2 * _APP_GRID_ROW_GAP)) / 2 + row * _APP_GRID_ROW_GAP;
+    int32_t row = (int32_t)(slot / _APP_GRID_COL_COUNT);
+    int32_t col = (int32_t)(slot % _APP_GRID_COL_COUNT);
+    int32_t cx = _app_list_geometry.cx[col];
+    int32_t cy = _app_list_geometry.cy[row];
+    int32_t icon_size = _app_list_geometry.icon_size;
 
     /* Icon: round tile + child image loaded from the icon_src path, so the
      * launch transition anim can clone the child image and pivot around the
      * tile center. */
     lv_obj_t *icon = lv_obj_create(*cur_page);
     lv_obj_remove_style_all(icon);
-    lv_obj_set_size(icon, _APP_GRID_ICON_SIZE, _APP_GRID_ICON_SIZE);
+    lv_obj_set_size(icon, icon_size, icon_size);
     lv_obj_set_style_radius(icon, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_color(icon, lv_color_hex(0x242424), 0);
     lv_obj_set_style_bg_opa(icon, LV_OPA_COVER, 0);
-    lv_obj_set_pos(icon, cx - _APP_GRID_ICON_SIZE / 2, cy - _APP_GRID_ICON_SIZE / 2);
+    lv_obj_set_pos(icon, cx - icon_size / 2, cy - icon_size / 2);
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_remove_flag(icon, LV_OBJ_FLAG_PRESS_LOCK);
 
@@ -1462,12 +1530,19 @@ static lv_obj_t *_app_arrow_create(lv_obj_t *parent, bool next)
 {
     lv_obj_t *btn = lv_obj_create(parent);
     lv_obj_remove_style_all(btn);
-    lv_obj_set_size(btn, _APP_ARROW_SIZE, _APP_ARROW_SIZE);
+    lv_obj_set_size(btn, _app_list_geometry.arrow_w, _app_list_geometry.arrow_h);
     lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_TRANSP, 0);
+    lv_obj_set_style_bg_color(btn, COS_COLOR_WHITE, LV_STATE_PRESSED);
+    lv_obj_set_style_bg_opa(btn, LV_OPA_10, LV_STATE_PRESSED);
     lv_obj_remove_flag(btn, LV_OBJ_FLAG_SCROLLABLE | LV_OBJ_FLAG_CLICK_FOCUSABLE);
     lv_obj_add_flag(btn, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_align(btn, next ? LV_ALIGN_RIGHT_MID : LV_ALIGN_LEFT_MID, -_APP_ARROW_PAD_X, 0);
+    lv_obj_set_ext_click_area(btn, _APP_ARROW_EXT_CLICK);
+
+    int32_t cx = next ? _app_list_geometry.arrow_right_x
+                      : _app_list_geometry.arrow_left_x;
+    lv_obj_set_pos(btn, cx - _app_list_geometry.arrow_w / 2,
+                   _app_list_geometry.arrow_y - _app_list_geometry.arrow_h / 2);
 
     lv_obj_t *label = lv_label_create(btn);
     lv_label_set_text(label, next ? RI_ARROW_RIGHT_S_LINE : RI_ARROW_LEFT_S_LINE);
@@ -1672,6 +1747,8 @@ void cos_app_list_enter(void)
 #endif
     _register_anim_routes_once();
     _app_list_icon_count = 0;
+    _app_list_profile = _app_list_profile_from_display();
+    _app_list_geometry = _app_list_geometry_from_profile(&_app_list_profile);
 
     cos_activity_t *a = cos_activity_create(&app_list_lifecycle);
     if (!a)
@@ -1683,10 +1760,10 @@ void cos_app_list_enter(void)
 
     lv_obj_t *view = cos_activity_get_view(a);
     lv_obj_set_size(view, lv_pct(100), lv_pct(100));
-    /* Round-display clip: keep the bubble grid inside the circular watch face
-     * and paint the off-circle corners black (otherwise icons spill past the
-     * round edge on the square framebuffer). */
-    cos_round_clip(view);
+    /* Round-display clip is only meaningful on circular panels; square and
+     * rectangular panels keep their native framebuffer corners. */
+    if (_app_list_profile.shape == COS_DISPLAY_SHAPE_CIRCLE)
+        cos_round_clip(view);
     /* Opaque background: the app-list view sits on top of the watchface.
      * Without a solid bg the watchface shows through and the page looks
      * "half black / half white". */
@@ -1694,7 +1771,8 @@ void cos_app_list_enter(void)
     lv_obj_set_style_bg_opa(view, LV_OPA_COVER, 0);
 
     /* Paged app grid (card pager) as the app list container. Every page shows
-     * up to 6 icons (2 rows x 3 cols); swiping left reveals the next page. */
+     * up to 4 icons in a centered 2x2 grid; swiping or the side arrows reveal
+     * the next page. */
     cos_card_pager_t *pager = cos_card_pager_create(view, COS_CARD_PAGER_DIR_HOR);
     if (!pager)
     {
@@ -1703,7 +1781,7 @@ void cos_app_list_enter(void)
         return;
     }
     lv_obj_t *bubble_grid = pager->container;
-    lv_obj_set_size(bubble_grid, COS_DISPLAY_WIDTH, COS_DISPLAY_HEIGHT);
+    lv_obj_set_size(bubble_grid, _app_list_profile.width, _app_list_profile.height);
     lv_obj_center(bubble_grid);
     _app_list_pager = pager;
     cos_activity_set_user_data(a, bubble_grid);

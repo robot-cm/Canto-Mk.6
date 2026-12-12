@@ -34,7 +34,8 @@ cos_rkb_mode_t cos_round_keyboard_get_mode(lv_obj_t *kb);
 
 /**
  * @brief 测试注入按键
- * @param key 字符或控制标记: "@back"(退格) "@space"(空格)
+ * @param key 字符或控制标记: "@left"/"@right"(移动光标),
+ *            "@back"(退格) "@space"(空格)
  */
 void cos_round_keyboard_send_key(lv_obj_t *kb, const char *key);
 

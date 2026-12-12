@@ -13,6 +13,8 @@
 #define KBK_ENTER  "ENTER"
 #define KBK_MODE   "MODE"
 #define KBK_SPACE  " "
+#define KBK_LEFT   "LEFT"
+#define KBK_RIGHT  "RIGHT"
 
 #define KBK_PY_MAX   24
 #define KBK_CAND_MAX 9
@@ -201,6 +203,8 @@ lv_obj_t *cos_keyboard_create(lv_obj_t *parent)
     _make_btn(ctrl, "空格", KBK_SPACE, kb, 52);
     _make_btn(ctrl, "⌫", KBK_BACK, kb, 36);
     _make_btn(ctrl, "↵", KBK_ENTER, kb, 36);
+    _make_btn(ctrl, "<", KBK_LEFT, kb, 24);
+    _make_btn(ctrl, ">", KBK_RIGHT, kb, 24);
 
     cos_keyboard_set_mode(kb, COS_KB_MODE_EN);
     return kb;
@@ -209,8 +213,11 @@ lv_obj_t *cos_keyboard_create(lv_obj_t *parent)
 void cos_keyboard_set_textarea(lv_obj_t *kb, lv_obj_t *ta)
 {
     cos_keyboard_ctx_t *c = lv_obj_get_user_data(kb);
-    if (c)
-        c->ta = ta;
+    if (!c)
+        return;
+    c->ta = ta;
+    if (ta && lv_obj_is_valid(ta))
+        lv_obj_add_state(ta, LV_STATE_FOCUSED);
 }
 
 void cos_keyboard_set_mode(lv_obj_t *kb, cos_keyboard_mode_t mode)
@@ -244,6 +251,18 @@ void cos_keyboard_send_key(lv_obj_t *kb, const char *key)
     if (!c || !key)
         return;
 
+    if (strcmp(key, KBK_LEFT) == 0)
+    {
+        if (c->ta)
+            lv_textarea_cursor_left(c->ta);
+        return;
+    }
+    if (strcmp(key, KBK_RIGHT) == 0)
+    {
+        if (c->ta)
+            lv_textarea_cursor_right(c->ta);
+        return;
+    }
     if (strcmp(key, KBK_MODE) == 0)
     {
         cos_keyboard_set_mode(kb, c->mode == COS_KB_MODE_EN

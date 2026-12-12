@@ -51,6 +51,7 @@ enum
     COS_NATIVE_APP_PROFMONITOR,
 #endif
     COS_NATIVE_APP_EQSOLVER,
+    COS_NATIVE_APP_NOTEPAD,
 /* New native C apps can be added here */
     COS_NATIVE_APP_LAST
 };
