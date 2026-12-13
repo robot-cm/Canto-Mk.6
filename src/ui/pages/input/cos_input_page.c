@@ -14,6 +14,7 @@
 #include "cos_app_header.h"
 #include "cos_icon.h"
 #include "cos_mem.h"
+#include "cos_font.h"
 #include "cos_theme.h"
 #include "cos_round_keyboard.h"
 #define COS_LOG_TAG "InputPage"
@@ -137,6 +138,17 @@ static _input_page_ctx_t *_input_page_get_ctx(cos_activity_t *activity)
     }
 
     return ctx;
+}
+
+const char *cos_input_page_get_active_text(void)
+{
+    cos_activity_t *a = cos_activity_get_current();
+    if (!a || cos_activity_get_type(a) != COS_ACTIVITY_TYPE_INPUT_PAGE)
+        return NULL;
+    _input_page_ctx_t *ctx = _input_page_get_ctx(a);
+    if (!ctx || !ctx->textarea)
+        return NULL;
+    return lv_textarea_get_text(ctx->textarea);
 }
 
 static void _input_page_slide_out_anim_cb(lv_anim_timeline_t *at, cos_activity_t *from, cos_activity_t *to)
@@ -548,6 +560,8 @@ cos_result_t cos_input_page_open_with_callback(lv_obj_t *label,
     lv_obj_set_style_border_width(ctx->textarea, 0, 0);
     lv_obj_set_style_pad_all(ctx->textarea, 0, 0);
     lv_obj_set_style_text_color(ctx->textarea, COS_COLOR_WHITE, 0);
+    /* Match Texthub's body text size (13px MICRO) above the keyboard. */
+    cos_label_set_font_size(ctx->textarea, COS_FONT_SIZE_MICRO);
     lv_obj_set_style_bg_opa(ctx->textarea, LV_OPA_TRANSP, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_width(ctx->textarea, 1, LV_PART_CURSOR | LV_STATE_FOCUSED);
     lv_obj_set_style_border_side(ctx->textarea, LV_BORDER_SIDE_LEFT, LV_PART_CURSOR | LV_STATE_FOCUSED);

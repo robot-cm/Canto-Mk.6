@@ -133,6 +133,7 @@ SYSTEM_ICONS = {
     "texthub": ("texthub", 48),       # texthub.bin (Launcher native Texthub app)
     "dictionary": ("dictionary", 48), # dictionary.bin (Launcher native Dictionary app)
     "video": ("video", 48),           # video.bin (Launcher native Video app)
+    "notepad": ("notepad", 48),       # notepad.bin (Launcher native Notepad app)
 }
 # NOTE: COS_IMG_VIDEO points at /sdcard/theme/icons/videos.bin (plural, same
 # as the app id), so the file written by this script is renamed at copy time:

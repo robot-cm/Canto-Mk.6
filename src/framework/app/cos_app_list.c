@@ -143,7 +143,7 @@ const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
     COS_IMG_PROFMONITOR,
 #endif
     COS_IMG_EQSOLVER,
-    COS_IMG_TEXTHUB,   /* notepad reuses the Texthub icon */
+    COS_IMG_NOTEPAD,
 };
 
 const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {

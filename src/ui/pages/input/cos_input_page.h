@@ -63,6 +63,12 @@ cos_result_t cos_input_page_open_with_callback(lv_obj_t *label,
                                                cos_input_close_callback_t close_callback,
                                                void *user_data);
 
+/**
+ * @brief Get the text currently held by the active input page (if any).
+ * @return Transient text pointer, or NULL when no input page is active.
+ */
+const char *cos_input_page_get_active_text(void);
+
 /* Public function prototypes --------------------------------*/
 
 #ifdef __cplusplus

@@ -324,8 +324,11 @@ file(GLOB RES_ICON_BINS ${PROJECT_ROOT}/resources/images/icon/bin/*.bin)
 foreach(bin ${RES_ICON_BINS})
     get_filename_component(fname ${bin} NAME)
     add_custom_command(TARGET cantomk6os_sim POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/sdcard/theme/icons"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${bin}" "${SIM_FS}/.sys/res/img/${fname}"
+        COMMAND ${CMAKE_COMMAND} -E copy_if_different
+            "${bin}" "${SIM_FS}/sdcard/theme/icons/${fname}"
     )
 endforeach()
 
