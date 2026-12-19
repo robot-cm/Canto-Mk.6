@@ -1152,3 +1152,121 @@ void cos_calendar_enter(void)
     cos_activity_set_type(act, COS_ACTIVITY_TYPE_APP);
     cos_activity_enter(act);
 }
+
+/* ===================== watchface festival API =====================
+ * 供表盘等系统模块按日期查询节日。与 App 的 s_fests/s_fest_count 完全
+ * 解耦：使用独立的惰性缓存，加载时不触发任何 UI 刷新，重复调用只做纯计算。
+ * 数据格式与 App 一致（/sdcard/calendar/festival.json，solar/lunar/nthwd）。 */
+
+static cal_fest_t *s_wf_fests;
+static int s_wf_fest_count;
+static bool s_wf_fest_loaded;
+
+static void wf_fest_cache_clear(void)
+{
+    if (s_wf_fests)
+    {
+        cos_free(s_wf_fests);
+        s_wf_fests = NULL;
+    }
+    s_wf_fest_count = 0;
+    s_wf_fest_loaded = false;
+}
+
+static void wf_fest_cache_load(void)
+{
+    /* 已尝试过加载（成功或失败）就不再重复 IO */
+    if (s_wf_fest_loaded)
+        return;
+
+    char *raw = cos_storage_read_file_immediate(CAL_FEST_PATH);
+    if (!raw)
+    {
+        s_wf_fest_loaded = true;
+        return;
+    }
+
+    cJSON *root = cJSON_Parse(raw);
+    cos_free(raw);
+    if (!root)
+    {
+        s_wf_fest_loaded = true;
+        return;
+    }
+
+    cJSON *arr = cJSON_GetObjectItemCaseSensitive(root, "festivals");
+    int n = (arr && cJSON_IsArray(arr)) ? cJSON_GetArraySize(arr) : 0;
+    if (n > 0)
+    {
+        s_wf_fests = (cal_fest_t *)cos_malloc_zeroed(sizeof(cal_fest_t) * (size_t)n);
+    }
+
+    int count = 0;
+    for (int i = 0; i < n && s_wf_fests; i++)
+    {
+        cJSON *it = cJSON_GetArrayItem(arr, i);
+        if (!it || !cJSON_IsObject(it))
+            continue;
+        cJSON *jn = cJSON_GetObjectItemCaseSensitive(it, "name");
+        if (!jn || !cJSON_IsString(jn) || !jn->valuestring)
+            continue;
+        cal_fest_t *f = &s_wf_fests[count];
+        const char *ts = "solar";
+        cJSON *jt = cJSON_GetObjectItemCaseSensitive(it, "type");
+        if (jt && cJSON_IsString(jt) && jt->valuestring)
+            ts = jt->valuestring;
+        if (strcmp(ts, "lunar") == 0)
+            f->type = 1;
+        else if (strcmp(ts, "nthwd") == 0)
+            f->type = 2;
+        else
+            f->type = 0;
+        f->m = json_num(it, "m");
+        f->d = json_num(it, "d");
+        f->n = json_num(it, "n");
+        f->w = json_num(it, "w");
+        snprintf(f->name, sizeof(f->name), "%s", jn->valuestring);
+        count++;
+    }
+    cJSON_Delete(root);
+    s_wf_fest_count = count;
+    s_wf_fest_loaded = true;
+}
+
+bool cos_calendar_festival_name(int year, int month, int day, char *out, size_t out_sz)
+{
+    if (!out || out_sz == 0)
+        return false;
+    out[0] = '\0';
+
+    if (year < 1900 || year > 2100)
+        return false;
+
+    wf_fest_cache_load();
+    if (s_wf_fest_count == 0)
+        return false;
+
+    int lm = 0, ld = 0;
+    bool leap = false;
+    bool has_lun = solar2lunar(year, month, day, &lm, &ld, &leap);
+
+    bool found = false;
+    size_t used = 0;
+    for (int i = 0; i < s_wf_fest_count; i++)
+    {
+        if (!fest_match(&s_wf_fests[i], year, month, day, has_lun, lm, ld))
+            continue;
+        int n = snprintf(out + used, out_sz - used, "%s%s", found ? " | " : "",
+                         s_wf_fests[i].name);
+        if (n < 0)
+            break;
+        if ((size_t)n >= out_sz - used)
+        {
+            used = out_sz - 1;
+            break;
+        }
+        used += (size_t)n;
+        found = true;
+    }
+    return found;
+}

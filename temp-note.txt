@@ -63,8 +63,6 @@ python3.11 scripts/cos_pkg_builder.py /home/erashaperavm/下载/Canto-Mk.6/apps/
 
 python3.11 scripts/cos_pkg_builder.py /home/erashaperavm/下载/Canto-Mk.6/apps/calculator /home/erashaperavm/下载/Canto-Mk.6/eapk-target/calculator.eapk --type app 
 
-python3.11 scripts/cos_pkg_builder.py /home/erashaperavm/下载/Canto-Mk.6/apps/calendar /home/erashaperavm/下载/Canto-Mk.6/eapk-target/calendar.eapk --type app 
-
 python3.11 scripts/cos_pkg_builder.py /home/erashaperavm/下载/Canto-Mk.6/apps/globaltime /home/erashaperavm/下载/Canto-Mk.6/eapk-target/globaltime.eapk --type app 
 
 python3.11 scripts/cos_pkg_builder.py /home/erashaperavm/下载/Canto-Mk.6/apps/stopwatch /home/erashaperavm/下载/Canto-Mk.6/eapk-target/stopwatch.eapk --type app 

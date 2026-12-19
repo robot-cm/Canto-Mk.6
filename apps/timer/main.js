@@ -90,6 +90,23 @@ toastLbl.setStyleTextOpa(240, 0);
 toastLbl.removeFlag(lv.OBJ_FLAG_SCROLLABLE);
 toastLbl.addFlag(lv.OBJ_FLAG_HIDDEN);
 
+/* ---------- press feedback: bg_opa short pulse (one-shot, ~140ms) ---------- */
+function pressPulse(b) {
+    var base = 36;
+    try { base = b.getStyleBgOpa(0); } catch (e) {}
+    var peak = Math.min(base + 40, 140);
+    try {
+        var a = new lv.anim();
+        a.init(); a.setVar(b);
+        a.setValues(base, peak);
+        a.setDuration(70);
+        a.setPlaybackTime(70);
+        a.setRepeatCount(1);
+        a.setPathCb(4); // EASE_IN_OUT
+        a.setCustomExecCb(function (an, v) { b.setStyleBgOpa(Math.round(v), 0); });
+    } catch (e) {}
+}
+
 /* ---------- small button ---------- */
 function smallBtn(parent, x, y, w, h, label, opa, color, cb) {
     var b = new lv.button(parent);
@@ -109,7 +126,7 @@ function smallBtn(parent, x, y, w, h, label, opa, color, cb) {
     l.setStyleTextOpa(230, 0);
     l.align(lv.ALIGN_CENTER, 0, 0);
     l.removeFlag(lv.OBJ_FLAG_SCROLLABLE);
-    b.addEventCb(cb, lv.EVENT_PRESSED, null);
+    b.addEventCb(function () { pressPulse(b); if (cb) cb(); }, lv.EVENT_PRESSED, null);
     return { btn: b, lbl: l };
 }
 

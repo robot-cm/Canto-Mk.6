@@ -30,6 +30,7 @@
 
 /* Variables --------------------------------------------------*/
 static lv_style_t style_button;
+static lv_style_t style_button_pressed;
 static lv_style_t style_view;
 static lv_style_t style_label;
 static lv_style_t style_list;
@@ -70,6 +71,18 @@ void _init_style_button(void)
     lv_style_init(&style_button);
     lv_style_set_bg_color(&style_button, COS_THEME_SECONDARY_COLOR);
     lv_style_set_radius(&style_button, SHAPE_FULL);
+#if !COS_MOTION_DISABLE
+    /* M3 state layer: 100ms ease-out on press/release (native style transition, no timer). */
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, 0};
+    static lv_style_transition_dsc_t transition_dsc;
+    lv_style_transition_dsc_init(&transition_dsc, props, lv_anim_path_ease_out, MOTION_SHORT, 0, NULL);
+    lv_style_set_transition(&style_button, &transition_dsc);
+#endif
+
+    /* Pressed state layer: on-surface tinted over the tonal container. */
+    lv_style_init(&style_button_pressed);
+    lv_style_set_bg_color(&style_button_pressed,
+                          lv_color_mix(C_ON_SURFACE, COS_THEME_SECONDARY_COLOR, 25));
 }
 
 void _init_style_view(void)
@@ -95,11 +108,24 @@ void _init_style_label(void)
 
 void _init_style_switch(void)
 {
+#if !COS_MOTION_DISABLE
+    /* M3 switch: 150ms ease-out color transition on toggle. */
+    static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, 0};
+    static lv_style_transition_dsc_t transition_dsc;
+    lv_style_transition_dsc_init(&transition_dsc, props, lv_anim_path_ease_out, MOTION_CONTROL, 0, NULL);
+#endif
+
     lv_style_init(&style_switch_main);
     lv_style_set_bg_color(&style_switch_main, C_SURFACE_VARIANT);
+#if !COS_MOTION_DISABLE
+    lv_style_set_transition(&style_switch_main, &transition_dsc);
+#endif
 
     lv_style_init(&style_switch_indicator);
     lv_style_set_bg_color(&style_switch_indicator, SWITCH_BG_COLOR);
+#if !COS_MOTION_DISABLE
+    lv_style_set_transition(&style_switch_indicator, &transition_dsc);
+#endif
 }
 
 void _init_style_list(void)
@@ -169,6 +195,7 @@ static void _theme_apply_cb(lv_theme_t *th, lv_obj_t *obj)
     {
         lv_obj_add_event_cb(obj, _object_clicked_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_add_style(obj, &style_button, 0);
+        lv_obj_add_style(obj, &style_button_pressed, LV_STATE_PRESSED);
     }
     /************************** LABEL **************************/
     else if (lv_obj_check_type(obj, &lv_list_class))

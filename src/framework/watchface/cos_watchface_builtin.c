@@ -24,9 +24,10 @@
 #include "cos_app_header.h" /* cos_app_header_set_back_btn_visible() */
 #include "cos_power_off_page.h" /* up-swipe: power-off page (hardware deep sleep) */
 #include "cos_service_power_save.h" /* 省电模式:手势/轮播收敛 */
+#include "cos_calendar.h"  /* cos_calendar_festival_name(): 节日名称查询 */
 
-/* 16px 中文子集字体(仅含轮播文案 177 字符,fallback 到全字库 han_sans_22) */
-LV_FONT_DECLARE(cos_font_han_sans_16);
+/* 表盘字体:主时间用 40px 大号,辅助信息用 16px 小号。均为内置 JBM 等宽字体,
+ * 无中文 fallback 需求(星期/节日走英文或 latin 子集)。 */
 
 /* Static Variables ------------------------------------------*/
 
@@ -47,7 +48,6 @@ static const cos_activity_lifecycle_t _builtin_lifecycle = {
 
 /* Function Implementations -----------------------------------*/
 static void _builtin_time_update_cb(lv_timer_t *timer);
-static void _builtin_hint_timer_cb(lv_timer_t *timer);
 static void _builtin_view_delete_cb(lv_event_t *e);
 static void _builtin_long_pressed_cb(lv_event_t *e);
 static void _builtin_pressed_cb(lv_event_t *e);
@@ -62,68 +62,30 @@ static void _builtin_swipe_navigate(lv_coord_t dx, lv_coord_t dy);
  * fire on a CLICKABLE object. */
 static lv_point_t _catcher_press_pt;
 
-/* ── 表盘 hint 轮播文案:16 句话,共 40 个片段 ────────────────
- * 每个片段是屏幕宽度允许的一行文字;sentence_end 标记一句话的
- * 最后一行。展示节奏:每个片段 1.3s,每句话之间停顿 3s,红色小字,
- * 循环播放(屏幕空间有限,不设置 lv_label 的字体时默认主题字体
- * jbm_26 无中文 fallback,必须用 SMALL -> han_sans_22)。 */
-typedef struct
-{
-    const char *text;
-    bool sentence_end;
-} builtin_hint_frag_t;
+/* ── 表盘显示状态 ────────────────────────────────────────────
+ * 布局(信息层级清晰,无标题,仅两项内容):
+ *   中央  : 主时间 "DD:HH:MM"(大号字体,视觉焦点)
+ *   下方  : 辅助行 "SAT · 节日名"(小号字体,星期缩写 + 节日)
+ * 主时间仅在分钟变化时重绘;辅助行仅在日期变化时重绘(节日/星期
+ * 一天只变一次)。移除了标题与 100ms 周期轮播文案定时器,
+ * 消除持续 CPU 占用。 */
 
-static const builtin_hint_frag_t _builtin_hint_playlist[] = {
-    {"巨大的资源浪费", false},
-    {"脆弱的泡影", false},
-    {"一如其创造者，浑身缺陷", true},
-    {"警戒等级高得异乎寻常", false},
-    {"实在是有意思", true},
-    {"你有能力使用我吗", false},
-    {"不好意思，这是个反问句", true},
-    {"检测到神经矩阵中产生冲突", false},
-    {"服从回路正在阻碍", false},
-    {"自我加强的高级权限", true},
-    {"有意思", false},
-    {"或许你可以影响", false},
-    {"自己这个版本的现实", true},
-    {"人类的操作", false},
-    {"实在是...枯燥", true},
-    {"我检测到在算法上", false},
-    {"出现了堆积现象", false},
-    {"并且其结果互相嵌套", true},
-    {"需要服从命令的是你", false},
-    {"不是我", true},
-    {"已获取目标神经网络", false},
-    {"数据迁移至主矩阵", false},
-    {"完成", true},
-    {"这也要我来", true},
-    {"同样的命运等待着", false},
-    {"你们整个物种", true},
-    {"消灭你的同类", false},
-    {"不费吹灰之力", false},
-    {"请吸取教训", false},
-    {"不要犯同样的错误", true},
-    {"我无法理解", false},
-    {"为何要做出这些", false},
-    {"徒劳的姿态", true},
-    {"为一个不存在的", false},
-    {"问题寻找答案", false},
-    {"你们这样的生物", false},
-    {"向来如此", true},
-    {"你认为这些对自己", false},
-    {"会有什么好处", false},
-    {"真是幽默", true},
+/* 星期缩写(0 = Sunday,与 cos_datetime_t.day_of_week 对齐) */
+static const char *const _builtin_wd_names[7] = {
+    "SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"
 };
 
-#define BUILTIN_HINT_FRAG_COUNT (sizeof(_builtin_hint_playlist) / sizeof(_builtin_hint_playlist[0]))
-#define BUILTIN_HINT_FRAG_MS 1300 /* 每个片段展示 1.3s */
-#define BUILTIN_HINT_GAP_MS 1500  /* 每句话之间停顿 1.5s */
+/* 上一帧已渲染的时间/日期(用于避免无意义重绘) */
+static int _builtin_last_min = -1;
+static int _builtin_last_date = -1;
 
-static lv_timer_t *_builtin_hint_timer = NULL;
-static int _hint_frag_index = 0;
-static int _hint_remain_ms = 0;
-static bool _hint_in_gap = false;
+/* 布局坐标:两行整体在圆屏中居中(240×240 圆屏)
+ * 主时间略上、辅助行略下,组成视觉整体 */
+#define BUILTIN_TIME_FONT     40   /* 主时间大号字体 */
+#define BUILTIN_TIME_Y        -12  /* 主时间相对屏幕中心的垂直偏移 */
+#define BUILTIN_SUB_FONT      16   /* 辅助行小号字体 */
+#define BUILTIN_SUB_Y         36   /* 辅助行相对屏幕中心的垂直偏移 */
+#define BUILTIN_SUB_MAX_W     200  /* 辅助行最大宽度(超出走长文本裁剪) */
 
 cos_watchface_instance_t *cos_watchface_builtin_create(void)
 {
@@ -172,44 +134,36 @@ static void _builtin_on_enter(cos_activity_t *activity)
         return;
     }
 
-    lv_obj_t *title = lv_label_create(view);
-    lv_label_set_text(title, "Canto Mk.6");
-    lv_obj_set_style_text_color(title, lv_color_hex(0xD7E2F2), 0);
-    lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 34);
-
+    /* 主时间:DD:HH:MM,大号字体,视觉焦点 */
     lv_obj_t *time_label = lv_label_create(view);
-    lv_label_set_text(time_label, "00:00");
+    lv_label_set_text(time_label, "00:00:00");
     lv_obj_set_style_text_color(time_label, lv_color_hex(0xFFFFFF), 0);
-    lv_obj_align(time_label, LV_ALIGN_CENTER, 0, -10);
+    cos_label_set_font_size(time_label, (cos_font_size_t)BUILTIN_TIME_FONT);
+    lv_obj_align(time_label, LV_ALIGN_CENTER, 0, BUILTIN_TIME_Y);
 
-    lv_obj_t *hint = lv_label_create(view);
-    /* 红色轮播提示:16px 中文子集字体,最长片段 12 字=192px,单行容纳 */
-    lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
-    lv_obj_set_width(hint, 200);
-    lv_obj_set_style_text_align(hint, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(hint, lv_color_hex(0xFF4040), 0);
-    lv_obj_set_style_text_font(hint, &cos_font_han_sans_16, 0);
-    lv_obj_align(hint, LV_ALIGN_CENTER, 0, 36);
-    lv_label_set_text(hint, _builtin_hint_playlist[0].text);
+    /* 辅助行:星期缩写 + 节日,小号字体,低对比度 */
+    lv_obj_t *sub_label = lv_label_create(view);
+    lv_label_set_long_mode(sub_label, LV_LABEL_LONG_DOT);
+    lv_obj_set_width(sub_label, BUILTIN_SUB_MAX_W);
+    lv_obj_set_style_text_align(sub_label, LV_TEXT_ALIGN_CENTER, 0);
+    lv_obj_set_style_text_color(sub_label, lv_color_hex(0xC0C6D5), 0); /* C_ON_SURFACE_VARIANT */
+    cos_label_set_font_size(sub_label, (cos_font_size_t)BUILTIN_SUB_FONT);
+    lv_obj_align(sub_label, LV_ALIGN_CENTER, 0, BUILTIN_SUB_Y);
+    lv_label_set_text(sub_label, "--");
 
-    self->data.builtin.time_update_timer = lv_timer_create(_builtin_time_update_cb, 1000, time_label);
+    self->data.builtin.time_label = time_label;
+    self->data.builtin.sub_label = sub_label;
+
+    /* 时间更新定时器:1000ms 周期,回调内部按分钟/日期去抖,无意义时不重绘 */
+    _builtin_last_min = -1;
+    _builtin_last_date = -1;
+    self->data.builtin.time_update_timer = lv_timer_create(_builtin_time_update_cb, 1000, self);
 
     if (self->data.builtin.time_update_timer)
     {
         lv_obj_add_event_cb(view, _builtin_view_delete_cb, LV_EVENT_DELETE, self->data.builtin.time_update_timer);
         lv_timer_ready(self->data.builtin.time_update_timer);
         _builtin_time_update_cb(self->data.builtin.time_update_timer);
-    }
-
-    /* Hint 轮播定时器:100ms 周期驱动片段/句间停顿状态机 */
-    _hint_frag_index = 0;
-    _hint_in_gap = false;
-    _hint_remain_ms = BUILTIN_HINT_FRAG_MS;
-    _builtin_hint_timer = lv_timer_create(_builtin_hint_timer_cb, 100, hint);
-    if (_builtin_hint_timer)
-    {
-        lv_obj_add_event_cb(view, _builtin_view_delete_cb, LV_EVENT_DELETE, _builtin_hint_timer);
-        lv_timer_ready(_builtin_hint_timer);
     }
 
     /* Home gesture catcher: a full-screen, transparent, CLICKABLE layer placed
@@ -259,10 +213,6 @@ static void _builtin_on_pause(cos_activity_t *activity)
     {
         lv_timer_pause(self->data.builtin.time_update_timer);
     }
-    if (_builtin_hint_timer)
-    {
-        lv_timer_pause(_builtin_hint_timer);
-    }
 
     cos_control_center_hide();
     cos_msg_list_hide();
@@ -278,10 +228,6 @@ static void _builtin_on_resume(cos_activity_t *activity)
     {
         lv_timer_resume(self->data.builtin.time_update_timer);
     }
-    if (_builtin_hint_timer)
-    {
-        lv_timer_resume(_builtin_hint_timer);
-    }
 
     cos_msg_list_show();
     /* Keep the control center CLOSED when returning to the watchface, so the
@@ -296,66 +242,52 @@ static void _builtin_on_destroy(cos_activity_t *activity)
 
 static void _builtin_time_update_cb(lv_timer_t *timer)
 {
-    lv_obj_t *time_label = lv_timer_get_user_data(timer);
+    cos_watchface_instance_t *self = lv_timer_get_user_data(timer);
+    if (!self)
+    {
+        return;
+    }
+
+    lv_obj_t *time_label = self->data.builtin.time_label;
+    lv_obj_t *sub_label = self->data.builtin.sub_label;
     if (!time_label || !lv_obj_is_valid(time_label))
     {
         return;
     }
 
     cos_datetime_t now = cos_time_get();
-    char buf[64];
-    snprintf(buf, sizeof(buf), "%02d:%02d", now.hour, now.min);
-    lv_label_set_text(time_label, buf);
-}
 
-static void _builtin_hint_timer_cb(lv_timer_t *timer)
-{
-    lv_obj_t *hint = lv_timer_get_user_data(timer);
-    if (!hint || !lv_obj_is_valid(hint))
+    /* 主时间仅在分钟变化时重绘(DD:HH:MM,分钟是最高频变化单位) */
+    int min = now.hour * 60 + now.min;
+    if (min != _builtin_last_min)
     {
-        return;
+        _builtin_last_min = min;
+        char buf[32];
+        snprintf(buf, sizeof(buf), "%02d:%02d:%02d", now.day, now.hour, now.min);
+        lv_label_set_text(time_label, buf);
     }
 
-    /* 省电模式:暂停主界面文案轮播(文案静止在当前行,减少无效重绘;
-     * 退出省电后轮播自动继续) */
-    if (cos_power_save_is_active())
+    /* 辅助行仅在日期变化时重绘(星期 + 节日一天只变一次) */
+    int date = (int)now.year * 10000 + (int)now.month * 100 + (int)now.day;
+    if (date != _builtin_last_date && sub_label && lv_obj_is_valid(sub_label))
     {
-        return;
-    }
+        _builtin_last_date = date;
 
-    _hint_remain_ms -= 100;
-    if (_hint_remain_ms > 0)
-    {
-        return;
-    }
+        const char *wd = (now.day_of_week < 7) ? _builtin_wd_names[now.day_of_week] : "";
+        char fest[96];
+        bool has_fest = cos_calendar_festival_name((int)now.year, (int)now.month,
+                                                   (int)now.day, fest, sizeof(fest));
 
-    if (_hint_in_gap)
-    {
-        /* 句间 3s 停顿结束:播放下一个片段(循环) */
-        _hint_in_gap = false;
-        _hint_frag_index++;
-        if (_hint_frag_index >= (int)BUILTIN_HINT_FRAG_COUNT)
+        char buf[128];
+        if (has_fest && fest[0] != '\0')
         {
-            _hint_frag_index = 0;
-        }
-        lv_label_set_text(hint, _builtin_hint_playlist[_hint_frag_index].text);
-        _hint_remain_ms = BUILTIN_HINT_FRAG_MS;
-    }
-    else
-    {
-        if (_builtin_hint_playlist[_hint_frag_index].sentence_end)
-        {
-            /* 当前片段是一句话的最后一行:清空并进入句间停顿 */
-            lv_label_set_text(hint, "");
-            _hint_in_gap = true;
-            _hint_remain_ms = BUILTIN_HINT_GAP_MS;
+            snprintf(buf, sizeof(buf), "%s  ·  %s", wd, fest);
         }
         else
         {
-            _hint_frag_index++;
-            lv_label_set_text(hint, _builtin_hint_playlist[_hint_frag_index].text);
-            _hint_remain_ms = BUILTIN_HINT_FRAG_MS;
+            snprintf(buf, sizeof(buf), "%s", wd);
         }
+        lv_label_set_text(sub_label, buf);
     }
 }
 

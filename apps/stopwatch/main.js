@@ -328,9 +328,21 @@ function setBreath(on) {
     statusDot.setStyleBgOpa(255, 0);
 }
 
-// 按压缩放动画已移除：按钮保持静止 scale
+// 按压反馈：bg_opa 短促脉冲（base→peak→base，70ms 往返，一次性，无持续占用）
 function pressFx(b) {
-    try { b.setStyleTransformScale(256, 0); } catch (e) {}
+    var base = 36;
+    try { base = b.getStyleBgOpa(0); } catch (e) {}
+    var peak = Math.min(base + 40, 140);
+    try {
+        var a = new lv.anim();
+        a.init(); a.setVar(b);
+        a.setValues(base, peak);
+        a.setDuration(70);
+        a.setPlaybackTime(70);
+        a.setRepeatCount(1);
+        a.setPathCb(4); // EASE_IN_OUT
+        a.setCustomExecCb(function (an, v) { b.setStyleBgOpa(Math.round(v), 0); });
+    } catch (e) {}
 }
 
 // 计次行入场动画已移除：行直接可见

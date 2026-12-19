@@ -47,6 +47,11 @@ static lv_obj_t *pending_rebind_target = NULL;
 static bool pending_rebind_is_view = true;
 static bool pending_rebind_scheduled = false;
 
+static void _focus_outline_opa_cb(void *var, int32_t v)
+{
+    lv_obj_set_style_outline_opa((lv_obj_t *)var, (lv_opa_t)v, 0);
+}
+
 static void _scrollable_obj_scrolled_cb(lv_event_t *e);
 static void _scrollable_obj_scroll_start_cb(lv_event_t *e);
 static void _scrollable_obj_scroll_end_cb(lv_event_t *e);
@@ -174,7 +179,9 @@ static void _clear_scrollable_obj(void)
     /* Remove the visible crown-focus outline (M3 accessibility) before clearing. */
     if (scrollable_obj && lv_obj_is_valid(scrollable_obj))
     {
+        lv_anim_delete(scrollable_obj, _focus_outline_opa_cb);
         lv_obj_remove_style(scrollable_obj, &scrollable_focus_style, 0);
+        lv_obj_remove_local_style_prop(scrollable_obj, LV_STYLE_OUTLINE_OPA, 0);
     }
 
     scrollable_obj = NULL;
@@ -441,6 +448,20 @@ static void _apply_scrollable_obj(lv_obj_t *obj, bool enforce_active_view_scope)
      * The crown is not an LVGL ENCODER indev (no lv_group), so we add a 2px outline
      * to the target object as a lightweight, cost-free focus indicator. */
     lv_obj_add_style(obj, &scrollable_focus_style, 0);
+#if COS_MOTION_DISABLE
+    lv_obj_set_style_outline_opa(obj, LV_OPA_COVER, 0);
+#else
+    /* M3 visible focus: 100ms ease-out fade-in when the crown target changes. */
+    lv_obj_set_style_outline_opa(obj, 90, 0);
+    lv_anim_t fa;
+    lv_anim_init(&fa);
+    lv_anim_set_var(&fa, obj);
+    lv_anim_set_values(&fa, 90, LV_OPA_COVER);
+    lv_anim_set_duration(&fa, MOTION_SHORT);
+    lv_anim_set_path_cb(&fa, lv_anim_path_ease_out);
+    lv_anim_set_exec_cb(&fa, _focus_outline_opa_cb);
+    lv_anim_start(&fa);
+#endif
     lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(obj, _scrollable_obj_scrolled_cb, LV_EVENT_SCROLL, NULL);
     lv_obj_add_event_cb(obj, _scrollable_obj_scroll_start_cb, LV_EVENT_SCROLL_BEGIN, NULL);

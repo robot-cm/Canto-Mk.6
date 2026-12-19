@@ -57,6 +57,8 @@ typedef struct cos_watchface_instance
         struct
         {
             lv_timer_t *time_update_timer;   /**< Time update timer for builtin watchface */
+            lv_obj_t   *time_label;          /**< Main "DD:HH:MM" time label */
+            lv_obj_t   *sub_label;           /**< Secondary "WD · festival" label */
             lv_obj_t   *home_gesture_catcher; /**< Full-screen clickable layer that
                                                     receives LEFT/RIGHT/UP + LONG_PRESSED */
         } builtin;
