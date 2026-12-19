@@ -45,6 +45,7 @@ extern const lv_image_dsc_t cos_icon_usb_msc;
 extern const lv_image_dsc_t cos_icon_spotify;
 #endif
 #include "apps/eqsolver/cos_eqsolver.h"
+#include "apps/calendar/cos_calendar.h"
 #include "cos_service_storage.h"
 #include "cos_app_header.h"
 #include "cos_mem.h"
@@ -126,6 +127,7 @@ const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
 #endif
     "com.cantomk6.eqsolver",
     "com.cantomk6.notepad",
+    "com.cantomk6.calendar",
 };
 
 const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
@@ -144,6 +146,7 @@ const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
 #endif
     COS_IMG_EQSOLVER,
     COS_IMG_NOTEPAD,
+    COS_IMG_CALENDAR,
 };
 
 const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
@@ -162,6 +165,7 @@ const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
 #endif
     cos_eqsolver_enter,
     cos_notepad_enter,
+    cos_calendar_enter,
 };
 
 static void _app_list_on_resueme(cos_activity_t *a);

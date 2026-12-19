@@ -72,11 +72,9 @@ python3.11 scripts/cos_pkg_builder.py apps/alarm eapk-target/alarm.eapk --type a
 
 python3.11 scripts/cos_pkg_builder.py apps/breach eapk-target/breach.eapk --type app 
 
-python3.11 scripts/cos_pkg_builder.py apps/calculator eapk-target/calculator.eapk --type app 
+python3.11 scripts/cos_pkg_builder.py apps/calculator eapk-target/calculator.eapk --type app
 
-python3.11 scripts/cos_pkg_builder.py apps/calendar eapk-target/calendar.eapk --type app 
-
-python3.11 scripts/cos_pkg_builder.py apps/globaltime eapk-target/globaltime.eapk --type app 
+python3.11 scripts/cos_pkg_builder.py apps/globaltime eapk-target/globaltime.eapk --type app
 
 python3.11 scripts/cos_pkg_builder.py apps/stopwatch eapk-target/stopwatch.eapk --type app 
 

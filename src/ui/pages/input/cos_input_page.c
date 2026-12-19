@@ -22,9 +22,8 @@
 
 /* Macros and Definitions -------------------------------------*/
 #define MAX_INPUT_LENGTH (512 - 1)
-/* 240x240 圆屏垂直布局: top_bar(14+34) + textarea(66) + keyboard(120) = 234 */
-#define BUTTON_HEIGHT 34
-#define TEXTAREA_HEIGHT 66
+/* 240x240 圆屏垂直布局: textarea(120) + keyboard(120) = 240 */
+#define TEXTAREA_HEIGHT 120
 #define KEYBOARD_HEIGHT 120
 #define INPUT_PAGE_CTX_MAGIC 0x49504D47U
 
@@ -39,6 +38,7 @@ typedef struct
     lv_obj_t *keyboard;
     cos_input_close_callback_t close_callback;
     void *user_data;
+    bool closing;
 } _input_page_ctx_t;
 
 /* Forward declarations */
@@ -47,8 +47,10 @@ static void _input_page_register_transition_anim_route(void);
 static void _input_page_slide_in_anim_cb(lv_anim_timeline_t *at, cos_activity_t *from, cos_activity_t *to);
 static void _input_page_slide_out_anim_cb(lv_anim_timeline_t *at, cos_activity_t *from, cos_activity_t *to);
 static _input_page_ctx_t *_input_page_get_ctx(cos_activity_t *activity);
+static bool _input_page_on_swipe_back(cos_activity_t *self, lv_dir_t dir);
 static const cos_activity_lifecycle_t _input_page_lifecycle = {
     .on_destroy = _on_activity_destroy,
+    .on_swipe_back = _input_page_on_swipe_back,
 };
 
 /* Callback data structure for async execution */
@@ -107,7 +109,7 @@ static void _input_page_enter_anim(void *param)
     int32_t height = display ? lv_display_get_vertical_resolution(display) : 0;
     if (height <= 0)
     {
-        height = TEXTAREA_HEIGHT + KEYBOARD_HEIGHT + BUTTON_HEIGHT;
+        height = TEXTAREA_HEIGHT + KEYBOARD_HEIGHT;
     }
 
     _input_page_set_translate_y(ctx->root, height);
@@ -123,7 +125,7 @@ static int32_t _input_page_get_slide_height(lv_obj_t *obj)
     int32_t height = display ? lv_display_get_vertical_resolution(display) : 0;
     if (height <= 0)
     {
-        height = TEXTAREA_HEIGHT + KEYBOARD_HEIGHT + BUTTON_HEIGHT;
+        height = TEXTAREA_HEIGHT + KEYBOARD_HEIGHT;
     }
 
     return height;
@@ -329,13 +331,13 @@ static void _input_page_enter_deferred(lv_timer_t *timer)
     COS_LOG_I("Input page opened");
 }
 
-static void _on_cancel_btn_clicked(lv_event_t *e)
+static void _input_page_deliver_result(_input_page_ctx_t *ctx, cos_input_result_t result)
 {
-    _input_page_ctx_t *ctx = (_input_page_ctx_t *)lv_event_get_user_data(e);
-    if (!ctx)
+    if (!ctx || ctx->closing)
     {
         return;
     }
+    ctx->closing = true;
 
     const char *textarea_text = ctx->textarea ? lv_textarea_get_text(ctx->textarea) : NULL;
 
@@ -355,70 +357,50 @@ static void _on_cancel_btn_clicked(lv_event_t *e)
             }
             cb_param->callback = ctx->close_callback;
             cb_param->user_data = ctx->user_data;
-            cb_param->result = COS_INPUT_RESULT_CANCEL;
+            cb_param->result = result;
             cb_param->ctx = ctx;
 
             lv_async_call(_async_execute_callback_and_close, cb_param);
+            return;
+        }
+    }
+    else if (result == COS_INPUT_RESULT_OK && ctx->label_target && lv_obj_is_valid(ctx->label_target))
+    {
+        char text_copy[MAX_INPUT_LENGTH + 1];
+        if (textarea_text)
+        {
+            strncpy(text_copy, textarea_text, MAX_INPUT_LENGTH);
+            text_copy[MAX_INPUT_LENGTH] = '\0';
         }
         else
         {
-            cos_activity_back();
+            text_copy[0] = '\0';
         }
+        lv_label_set_text(ctx->label_target, text_copy);
     }
-    else
-    {
-        cos_activity_back();
-    }
+
+    cos_activity_back();
 }
 
-static void _on_ok_btn_clicked(lv_event_t *e)
+static void _on_input_confirmed(lv_event_t *e)
 {
     _input_page_ctx_t *ctx = (_input_page_ctx_t *)lv_event_get_user_data(e);
-    if (!ctx)
-    {
-        return;
-    }
+    _input_page_deliver_result(ctx, COS_INPUT_RESULT_OK);
+}
 
-    const char *textarea_text = ctx->textarea ? lv_textarea_get_text(ctx->textarea) : NULL;
-    char text_copy[MAX_INPUT_LENGTH + 1];
-
-    if (textarea_text)
+static bool _input_page_on_swipe_back(cos_activity_t *self, lv_dir_t dir)
+{
+    (void)dir;
+    _input_page_ctx_t *ctx = _input_page_get_ctx(self);
+    if (ctx)
     {
-        strncpy(text_copy, textarea_text, MAX_INPUT_LENGTH);
-        text_copy[MAX_INPUT_LENGTH] = '\0';
-    }
-    else
-    {
-        text_copy[0] = '\0';
-    }
-
-    if (ctx->close_callback)
-    {
-        _callback_param_t *cb_param = (_callback_param_t *)cos_malloc(sizeof(_callback_param_t));
-        if (cb_param)
-        {
-            strcpy(cb_param->text, text_copy);
-            cb_param->callback = ctx->close_callback;
-            cb_param->user_data = ctx->user_data;
-            cb_param->result = COS_INPUT_RESULT_OK;
-            cb_param->ctx = ctx;
-
-            lv_async_call(_async_execute_callback_and_close, cb_param);
-        }
-        else
-        {
-            cos_activity_back();
-        }
-    }
-    else if (ctx->label_target && lv_obj_is_valid(ctx->label_target))
-    {
-        lv_label_set_text(ctx->label_target, text_copy);
-        cos_activity_back();
+        _input_page_deliver_result(ctx, COS_INPUT_RESULT_CANCEL);
     }
     else
     {
         cos_activity_back();
     }
+    return true;
 }
 
 static void _on_delete_btn_clicked(lv_event_t *e)
@@ -500,51 +482,16 @@ cos_result_t cos_input_page_open_with_callback(lv_obj_t *label,
     lv_obj_set_style_bg_color(ctx->root, lv_color_black(), 0);
     lv_obj_set_flex_flow(ctx->root, LV_FLEX_FLOW_COLUMN);
 
-    /* ============ Create top button bar ============ */
-    lv_obj_t *top_bar = lv_obj_create(ctx->root);
-    lv_obj_set_width(top_bar, lv_pct(100));
-    lv_obj_set_height(top_bar, BUTTON_HEIGHT);
-    lv_obj_set_style_bg_opa(top_bar, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_border_width(top_bar, 0, 0);
-    lv_obj_set_style_pad_all(top_bar, 10, 0);
-    lv_obj_set_flex_flow(top_bar, LV_FLEX_FLOW_ROW);
-    lv_obj_set_flex_align(top_bar, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_margin_hor(top_bar, 40, 0);
-    lv_obj_set_style_margin_top(top_bar, 14, 0);
-
-    /* Cancel button */
-    lv_obj_t *cancel_btn = lv_button_create(top_bar);
-    lv_obj_set_size(cancel_btn, 68, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(cancel_btn, COS_THEME_BUTTON_COLOR, 0);
-    lv_obj_set_style_border_width(cancel_btn, 0, 0);
-    lv_obj_set_style_radius(cancel_btn, LV_RADIUS_CIRCLE, 0);
-
-    lv_obj_t *cancel_label = lv_label_create(cancel_btn);
-    cos_label_set_text_id(cancel_label, STR_ID_CANCEL);
-    lv_obj_center(cancel_label);
-
-    lv_obj_add_event_cb(cancel_btn, _on_cancel_btn_clicked, LV_EVENT_CLICKED, ctx);
-
-    /* OK button */
-    lv_obj_t *ok_btn = lv_button_create(top_bar);
-    lv_obj_set_size(ok_btn, 68, LV_SIZE_CONTENT);
-    lv_obj_set_style_bg_color(ok_btn, COS_THEME_BUTTON_COLOR, 0);
-    lv_obj_set_style_border_width(ok_btn, 0, 0);
-    lv_obj_set_style_radius(ok_btn, LV_RADIUS_CIRCLE, 0);
-
-    lv_obj_t *ok_label = lv_label_create(ok_btn);
-    cos_label_set_text_id(ok_label, STR_ID_DONE);
-    lv_obj_center(ok_label);
-    lv_obj_set_style_text_color(ok_label, COS_THEME_PRIMARY_COLOR, 0);
-    lv_obj_add_event_cb(ok_btn, _on_ok_btn_clicked, LV_EVENT_CLICKED, ctx);
-
     /* ============ Create textarea container with delete button ============ */
     lv_obj_t *textarea_container = lv_obj_create(ctx->root);
     lv_obj_set_width(textarea_container, lv_pct(100));
     lv_obj_set_height(textarea_container, TEXTAREA_HEIGHT);
     lv_obj_set_style_bg_color(textarea_container, lv_color_hex(0x000000), 0);
     lv_obj_set_style_border_width(textarea_container, 0, 0);
-    lv_obj_set_style_pad_all(textarea_container, 10, 0);
+    lv_obj_set_style_pad_left(textarea_container, 36, 0);
+    lv_obj_set_style_pad_right(textarea_container, 36, 0);
+    lv_obj_set_style_pad_top(textarea_container, 36, 0);
+    lv_obj_set_style_pad_bottom(textarea_container, 8, 0);
     lv_obj_set_flex_flow(textarea_container, LV_FLEX_FLOW_ROW);
     lv_obj_set_flex_align(textarea_container, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_START);
     lv_obj_remove_flag(textarea_container, LV_OBJ_FLAG_SCROLLABLE);
@@ -579,8 +526,8 @@ cos_result_t cos_input_page_open_with_callback(lv_obj_t *label,
         }
     }
 
-    /* 键盘"确定"键发送 READY 事件 → 等效点击右上 OK */
-    lv_obj_add_event_cb(ctx->textarea, _on_ok_btn_clicked, LV_EVENT_READY, ctx);
+    /* 键盘"确定"键发送 READY 事件 → 保存并关闭 */
+    lv_obj_add_event_cb(ctx->textarea, _on_input_confirmed, LV_EVENT_READY, ctx);
 
     /* Delete button (label with symbol) */
     lv_obj_t *delete_btn = lv_label_create(textarea_container);

@@ -46,10 +46,15 @@
 #define _CTRL_Y     66                       /* 第4行(控制/候选) y */
 #define _CTRL_H     22                       /* 第4行键高 */
 
-/* 顶部翻页按钮: 单个, 键区正上方居中 */
-#define _PAGE_BTN_W   64                     /* 按钮宽(含箭头+"1/2"提示) */
-#define _PAGE_BTN_H   16                     /* 按钮高 */
-#define _PAGE_BTN_X   ((240 - _PAGE_BTN_W) / 2)   /* 水平居中 = 88 */
+/* 顶部按钮行: 翻页按钮 + 确认键, 两个按钮作为一组水平居中 */
+#define _PAGE_BTN_W   64                     /* 翻页按钮宽(含箭头+"1/2"提示) */
+#define _PAGE_BTN_H   16                     /* 翻页按钮高 */
+#define _OK_BTN_W     28                     /* 确认键宽 */
+#define _OK_BTN_H     16                     /* 确认键高 */
+#define _TOP_BTN_GAP  4                      /* 两个顶部按钮间距 */
+#define _TOP_BTN_W    (_PAGE_BTN_W + _TOP_BTN_GAP + _OK_BTN_W)
+#define _PAGE_BTN_X   ((240 - _TOP_BTN_W) / 2)          /* 组水平居中 = 72 */
+#define _OK_BTN_X     (_PAGE_BTN_X + _PAGE_BTN_W + _TOP_BTN_GAP)
 #define _PAGE_BTN_Y   4                      /* 距根容器顶部 */
 
 /* 输入法切换键: 贴键区右侧外沿(原在右箭头下方, 箭头移除后上移) */
@@ -72,7 +77,6 @@ static const char *const _SYM_P2[15] = {"<", ">", "<=", ">=", "=", "(", ")", "{"
 #define _CTRL_RIGHT "@right"
 #define _CTRL_BACK  "@back"
 #define _CTRL_SPACE "@space"
-#define _CTRL_OK    "@ok"
 
 typedef struct
 {
@@ -151,9 +155,9 @@ static lv_obj_t *_rkb_make_key_at(lv_obj_t *area, int x, int y, int w, int h,
 
 static void _rkb_make_ctrl_row(rkb_t *ctx)
 {
-    /* [◀ 24] [▶ 24] [⌫ 26] [空格 32] [确定 26] 居中 */
-    /* 总宽 24+24+26+32+26 + 4*3 间隙 = 144, 键区内左右各留 2px */
-    int x = 2;
+    /* [◀ 24] [▶ 24] [⌫ 26] [空格 32] 居中; 确认键已移到顶部按钮行 */
+    /* 总宽 24+24+26+32 + 3*3 间隙 = 115, 键区内左右各留 16px */
+    int x = 16;
     _rkb_make_key_at(ctx->key_area, x, _CTRL_Y, 24, _CTRL_H, LV_SYMBOL_LEFT,
                      _rkb_ctrl_cb, _CTRL_LEFT, false);
     _rkb_make_key_at(ctx->key_area, x + 27, _CTRL_Y, 24, _CTRL_H, LV_SYMBOL_RIGHT,
@@ -162,8 +166,6 @@ static void _rkb_make_ctrl_row(rkb_t *ctx)
                      _rkb_ctrl_cb, _CTRL_BACK, false);
     _rkb_make_key_at(ctx->key_area, x + 83, _CTRL_Y, 32, _CTRL_H, "_",
                      _rkb_ctrl_cb, _CTRL_SPACE, false);
-    _rkb_make_key_at(ctx->key_area, x + 118, _CTRL_Y, 26, _CTRL_H, LV_SYMBOL_OK,
-                     _rkb_ctrl_cb, _CTRL_OK, false);
 }
 
 /* ── 重建键区 ── */
@@ -286,12 +288,15 @@ static void _rkb_ctrl_cb(lv_event_t *e)
         if (ctx->ta)
             lv_textarea_add_char(ctx->ta, ' ');
     }
-    else if (strcmp(tag, _CTRL_OK) == 0)
-    {
-        /* 通知宿主: 键盘"确定"被按下 */
-        if (ctx->ta)
-            lv_obj_send_event(ctx->ta, LV_EVENT_READY, NULL);
-    }
+}
+
+static void _rkb_ok_cb(lv_event_t *e)
+{
+    lv_obj_t *btn = lv_event_get_target(e);
+    lv_obj_t *root = lv_obj_get_parent(btn);
+    rkb_t *ctx = root ? (rkb_t *)lv_obj_get_user_data(root) : NULL;
+    if (ctx && ctx->ta)
+        lv_obj_send_event(ctx->ta, LV_EVENT_READY, NULL);
 }
 
 /* 顶部翻页按钮: 往"下一页"走; 到最后一页后继续点击回到第一页(循环)。
@@ -378,6 +383,21 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     lv_label_set_text(ctx->page_label, LV_SYMBOL_RIGHT);
     cos_label_set_font_size(ctx->page_label, COS_FONT_SIZE_EXTRA_SMALL);
     lv_obj_center(ctx->page_label);
+
+    /* 确认键: 与翻页按钮同高、并排放在其右侧, 两者整体居中 */
+    lv_obj_t *ok_btn = lv_button_create(root);
+    lv_obj_set_pos(ok_btn, _OK_BTN_X, _PAGE_BTN_Y);
+    lv_obj_set_size(ok_btn, _OK_BTN_W, _OK_BTN_H);
+    lv_obj_set_style_bg_color(ok_btn, lv_color_hex(0x2A2F38), 0);
+    lv_obj_set_style_radius(ok_btn, 8, 0);
+    lv_obj_set_style_border_width(ok_btn, 0, 0);
+    lv_obj_set_style_pad_all(ok_btn, 0, 0);
+    lv_obj_set_style_text_color(ok_btn, lv_color_white(), 0);
+    lv_obj_add_event_cb(ok_btn, _rkb_ok_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *ok_label = lv_label_create(ok_btn);
+    lv_label_set_text(ok_label, LV_SYMBOL_OK);
+    cos_label_set_font_size(ok_label, COS_FONT_SIZE_EXTRA_SMALL);
+    lv_obj_center(ok_label);
 
     /* 输入法切换键: 贴键区右侧(原在右箭头下方) */
     ctx->mode_btn = lv_button_create(root);

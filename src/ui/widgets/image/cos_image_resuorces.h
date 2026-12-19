@@ -25,6 +25,7 @@ extern "C" {
 #define COS_IMG_ALBUM "/sdcard/theme/icons/album.bin"
 #define COS_IMG_TEXTHUB "/sdcard/theme/icons/texthub.bin"
 #define COS_IMG_NOTEPAD "/sdcard/theme/icons/notepad.bin"
+#define COS_IMG_CALENDAR "/sdcard/theme/icons/calendar.bin"
 /* Video App 图标:/sdcard/theme/icons/videos.bin(由 resources 里的
  * videos.webp 生成)。文件不存在时回退到通用 app.bin。 */
 #define COS_IMG_VIDEO "/sdcard/theme/icons/videos.bin"

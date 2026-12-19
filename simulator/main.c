@@ -464,7 +464,6 @@ static void _sim_seed_install_plugins(void)
         "com.cantomk6.alarm",
         "com.cantomk6.breach",
         "com.cantomk6.calculator",
-        "com.cantomk6.calendar",
         "com.cantomk6.globaltime",
         "com.cantomk6.stopwatch",
         "com.cantomk6.texthub",

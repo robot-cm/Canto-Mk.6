@@ -102,6 +102,7 @@ idf_component_register(
         "${COS_ROOT}/resources/images/icon/cos_icon_star.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_position.c"
         "${COS_ROOT}/resources/images/icon/cos_icon_search.c"
+        "${COS_ROOT}/resources/images/icon/cos_icon_goto.c"
     INCLUDE_DIRS
         "."
         "${COS_ROOT}/third_party/cJSON"
