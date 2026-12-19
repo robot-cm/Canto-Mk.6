@@ -416,9 +416,9 @@ static void _builtin_swipe_navigate(lv_coord_t dx, lv_coord_t dy)
     if (LV_ABS(dx) < 30 && LV_ABS(dy) < 30)
         return;
 
-    /* 省电模式:只保留右滑打开 Control Center(可在其中关闭省电开关),
-     * 其余手势(左滑 App 列表 / 上滑关机 / 下滑通知)一律忽略。 */
-    if (cos_power_save_is_active())
+    /* 省电模式:允许左滑打开 App 列表(不再拦截);右滑仍可打开 Control
+     * Center(可在其中关闭省电开关);上滑关机 / 下滑通知继续忽略。 */
+    if (cos_power_save_is_active() && !((LV_ABS(dx) > LV_ABS(dy)) && (dx < 0)))
     {
         if (LV_ABS(dx) > LV_ABS(dy) && dx > 0)
         {

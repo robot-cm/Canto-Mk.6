@@ -3,7 +3,7 @@
  * @brief Power save mode service (省电模式)
  *
  * 省电模式约束:
- *   - 只能显示主界面(watchface),禁止进入其他页面/应用
+ *   - 可从主界面左滑打开 App 列表(不限制进入应用)
  *   - 主界面底部按钮长按退出
  *   - 启用时: 低亮度 + 降低 CPU 频率
  */
@@ -42,7 +42,7 @@ cos_result_t cos_service_power_save_init(void);
 bool cos_power_save_is_active(void);
 
 /**
- * @brief Enter power save mode (低亮度 + 降频 + 回主界面 + 锁定)
+ * @brief Enter power save mode (低亮度 + 降频 + 回主界面)
  */
 cos_result_t cos_power_save_enter(void);
 

@@ -15,8 +15,9 @@
  *   1. 恢复亮度/频率/熄屏超时/L2 阈值/刷新周期
  *   2. 广播事件
  *
- * 页面锁定: watchface 手势回调均检查 cos_power_save_is_active(),
- *   只保留右滑打开 Control Center(可在其中关闭省电开关)。
+ * 页面手势: watchface 手势回调检查 cos_power_save_is_active(),
+ *   允许左滑打开 App 列表、右滑打开 Control Center(可在其中关闭省电开关),
+ *   上滑关机 / 下滑通知仍忽略。
  */
 
 #include "cos_service_power_save.h"
@@ -229,7 +230,7 @@ cos_result_t cos_power_save_enter(void)
     /* 熄屏/L2/刷新收紧:5s 熄屏 + 10min 自动待机 + ~10FPS 刷新上限 */
     _idle_policy_apply(true);
 
-    /* 回到主界面(省电模式下只能停留在此) */
+    /* 回到主界面 */
     cos_activity_back_to_watchface();
 
     /* 快照电源模式到 SD(/sdcard/history/cc)。无真 SD 卡时空操作,
