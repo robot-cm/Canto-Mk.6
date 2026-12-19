@@ -61,12 +61,12 @@
 
 /* ── 配色(参考 USB MSC / Texthub 深色风格) ──────────────── */
 
-#define UI_BG      0x000000
-#define UI_TEXT    0xFFFFFF
-#define UI_SUB     0x9AA0A6
-#define UI_OK      0x1ED760   /* Spotify green */
-#define UI_ERR     0xFF3B30
-#define UI_BTN_BG  0x1C1C1E
+#define UI_BG      0x111319   /* C_SURFACE */
+#define UI_TEXT    0xDFE2EA   /* C_ON_SURFACE */
+#define UI_SUB     0xC0C6D5   /* C_ON_SURFACE_VARIANT */
+#define UI_OK      0x1ED760   /* Spotify green (brand) */
+#define UI_ERR     0xFFB3B0   /* C_ERROR */
+#define UI_BTN_BG  0x191C21   /* C_SURFACE_CONTAINER_LOW */
 
 /* ── 失败页布局常量(240x240 圆形屏) ─────────────────────── */
 /* 纵向预算:图标 10..104 → 标题 108..130 → 错误码 130..147

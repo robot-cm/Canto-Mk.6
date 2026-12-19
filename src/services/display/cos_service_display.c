@@ -65,7 +65,7 @@ void cos_display_set_brightness(uint8_t brightness, cos_display_duration_t durat
         lv_anim_init(&a);
         lv_anim_set_var(&a, NULL);
         lv_anim_set_values(&a, _current_brightness, brightness);
-        lv_anim_set_time(&a, duration_ms);
+        lv_anim_set_duration(&a, duration_ms);
         lv_anim_set_exec_cb(&a, _brightness_anim_cb);
         lv_anim_set_path_cb(&a, lv_anim_path_ease_in_out);
         lv_anim_start(&a);

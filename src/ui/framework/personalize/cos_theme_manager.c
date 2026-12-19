@@ -13,9 +13,9 @@ void cos_theme_manager_init(cos_theme_t *t)
     strncpy(t->name, "LiquidGlass", 23);
     t->name[23] = '\0';
     t->bg_alpha = 170;
-    t->accent   = 0x1f6feb;
-    t->radius   = 18;
-    t->glow     = 40;
+    t->accent   = 0xAAC7FF;   /* M3 dark primary (seed 0x2094FA) */
+    t->radius   = 16;         /* SHAPE_LG */
+    t->glow     = 0;          /* shadows disabled: CPU/memory saving */
     t->glass    = true;
 }
 
@@ -43,11 +43,8 @@ void cos_theme_manager_apply(const cos_theme_t *t, lv_obj_t *obj, bool is_card)
         lv_obj_set_style_border_width(obj, 1, 0);
         lv_obj_set_style_border_opa(obj, 70, 0);
         lv_obj_set_style_border_color(obj, lv_color_white(), 0);
-        /* shadow / subtle glow */
-        lv_obj_set_style_shadow_width(obj, t->glow > 0 ? 14 : 0, 0);
-        lv_obj_set_style_shadow_opa(obj, t->glow, 0);
-        lv_obj_set_style_shadow_color(obj, lv_color_hex(t->accent), 0);
-        lv_obj_set_style_shadow_spread(obj, 0, 0);
+        /* shadows disabled: M3 uses tonal surface layering, not blur shadows */
+        lv_obj_set_style_shadow_width(obj, 0, 0);
     } else {
         lv_obj_set_style_bg_opa(obj, (lv_opa_t)((uint16_t)t->bg_alpha * 6 / 10), 0);
         lv_obj_set_style_bg_color(obj, lv_color_hex(t->accent), 0);

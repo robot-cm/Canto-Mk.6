@@ -307,21 +307,11 @@ function btnHandler(key) {
     }
 }
 
-// ===================== 状态（动效4：fadeIn 120ms） =====================
+// ===================== 状态（M3 motion：状态切换即时生效，无装饰动画） =====================
 function setStatus(text, color) {
-    // 动效4：crossfade — fadeOut(80) → setText → fadeIn(120)
-    var a1 = new lv.anim();
-    a1.init(); a1.setVar(statusTxt);
-    a1.setValues(160, 60); a1.setDuration(80);
-    a1.setCustomExecCb(function (an, v) { statusTxt.setStyleTextOpa(Math.round(v), 0); });
-    a1.setCompletedCb(function () {
-        statusTxt.setText(text);
-        layoutStatusRow();
-        var a2 = new lv.anim();
-        a2.init(); a2.setVar(statusTxt);
-        a2.setValues(60, 160); a2.setDuration(120);
-        a2.setCustomExecCb(function (an, v) { statusTxt.setStyleTextOpa(Math.round(v), 0); });
-    });
+    statusTxt.setText(text);
+    statusTxt.setStyleTextOpa(160, 0);
+    layoutStatusRow();
     statusDot.setStyleBgColor(hex(color), 0);
     statusDot.setStyleBgOpa(255, 0);
     // 使能态：待命时 计次/重置 淡（fill Opa16 + 文字 Opa90）；运行/暂停恢复 36/250
@@ -332,69 +322,26 @@ function setStatus(text, color) {
     btnRefs.reset.lbl.setStyleTextOpa(idle ? 90 : 250, 0);
 }
 
-// ===================== 动效 =====================
-// 动效1：状态点呼吸（运行中 90↔255 800ms ping-pong；停止时强制常亮）
-var breathAnim = null;
+// ===================== 动效（M3 motion：仅保留功能所需，去除循环/装饰动画） =====================
+// 状态点保持常亮（原 400ms 循环呼吸动画已移除，避免持续 CPU 占用）
 function setBreath(on) {
-    if (on && !breathAnim) {
-        var a = new lv.anim();
-        a.init(); a.setVar(statusDot);
-        a.setValues(90, 255); a.setDuration(400); a.setPlaybackTime(400); a.setRepeatCount(65535);
-        a.setPathCb(4);                           // EASE_IN_OUT
-        a.setCustomExecCb(function (an, v) {
-            if (running) statusDot.setStyleBgOpa(Math.round(v), 0);
-            else statusDot.setStyleBgOpa(255, 0);
-        });
-        breathAnim = a;
-    } else if (!on) {
-        breathAnim = null;
-        statusDot.setStyleBgOpa(255, 0);
-    }
+    statusDot.setStyleBgOpa(255, 0);
 }
 
-// 动效2：按钮按压 scale 232→256 120ms（RELEASED 不触发 → 一次性 anim 恢复；胶囊复现 bug 则降级 Opa）
+// 按压缩放动画已移除：按钮保持静止 scale
 function pressFx(b) {
-    b.setStyleTransformScale(232, 0);
-    var a = new lv.anim();
-    a.init(); a.setVar(b);
-    a.setValues(232, 256); a.setDuration(120);
-    a.setCustomExecCb(function (an, v) { b.setStyleTransformScale(Math.round(v), 0); });
+    try { b.setStyleTransformScale(256, 0); } catch (e) {}
 }
 
-// 动效3：计次行 fadeIn(120) + TranslateY -6→0（全段 try：anim/exec 异常时行直接可见，不吞首行）
+// 计次行入场动画已移除：行直接可见
 function rowFx(lbl) {
-    try { lbl.setStyleTextOpa(0, 0); } catch (e) {}
-    var a = new lv.anim();
-    a.init(); a.setVar(lbl);
-    a.setValues(0, 170); a.setDuration(120);
-    a.setCustomExecCb(function (an, v) {
-        try { lbl.setStyleTextOpa(Math.round(v), 0); } catch (e) {}
-    });
-    try {
-        lbl.setStyleTranslateY(-6, 0);
-        var b2 = new lv.anim();
-        b2.init(); b2.setVar(lbl);
-        b2.setValues(-6, 0); b2.setDuration(120);
-        b2.setCustomExecCb(function (an, v) {
-            try { lbl.setStyleTranslateY(Math.round(v), 0); } catch (e) {}
-        });
-    } catch (e) {}
-    // 兜底：150ms 后强制行可见（anim 失败也不吞首行）
-    var fb = new lv.timer(function () {
-        try { lbl.setStyleTextOpa(170, 0); lbl.setStyleTranslateY(0, 0); } catch (e) {}
-    }, 150, null);
+    try { lbl.setStyleTextOpa(170, 0); lbl.setStyleTranslateY(0, 0); } catch (e) {}
 }
 
-// 动效5：重置反馈 时间双 label Opa 250→80→250 200ms
+// 重置闪烁动画已移除：时间标签保持常亮
 function resetFx() {
-    function flash(lbl) {
-        var a = new lv.anim();
-        a.init(); a.setVar(lbl);
-        a.setValues(250, 80); a.setDuration(100); a.setPlaybackTime(100); a.setRepeatCount(1);
-        a.setCustomExecCb(function (an, v) { lbl.setStyleTextOpa(Math.round(v), 0); });
-    }
-    flash(timeTxt);
-    flash(millisTxt);
+    timeTxt.setStyleTextOpa(250, 0);
+    millisTxt.setStyleTextOpa(250, 0);
 }
 
 // ===================== tick（100ms；每秒落盘一次供后台续计时） =====================

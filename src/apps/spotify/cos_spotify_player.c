@@ -26,6 +26,7 @@
 
 #include "cos_mem.h"
 #include "cos_font.h"
+#include "cos_theme.h"
 #include "cos_service_storage.h"
 #include "ui/system/cos_round_clip.h"
 
@@ -39,15 +40,15 @@
 
 /* ── 配色 ─────────────────────────────────────────────────── */
 
-#define C_BG        0x0A0A0C
-#define C_TEXT      0xFFFFFF
-#define C_DIM       0x6E7378
-#define C_ACCENT    0x1ED760
-#define C_LRC_CUR   0xFFFFFF
-#define C_LRC_OTHER 0x5F6469
-#define C_BAR_BG    0x2A2D31
-#define C_BAR_FG    0x1ED760
-#define C_BTN       0x1C1C1E
+#define C_BG        0x111319   /* C_SURFACE */
+#define C_TEXT      0xDFE2EA   /* C_ON_SURFACE */
+#define C_DIM       0xC0C6D5   /* C_ON_SURFACE_VARIANT */
+#define C_ACCENT    0x1ED760   /* Spotify green (brand) */
+#define C_LRC_CUR   0xDFE2EA   /* C_ON_SURFACE */
+#define C_LRC_OTHER 0xC0C6D5   /* C_ON_SURFACE_VARIANT */
+#define C_BAR_BG    0x414753   /* C_SURFACE_VARIANT */
+#define C_BAR_FG    0x1ED760   /* Spotify green (brand) */
+#define C_BTN       0x191C21   /* C_SURFACE_CONTAINER_LOW */
 
 /* ── 布局(240×240) ────────────────────────────────────────── */
 
@@ -218,7 +219,7 @@ static void _tree_rebuild(cos_spotify_player_t *p)
         lv_obj_set_height(row, 26);
         lv_obj_set_style_bg_color(row, lv_color_hex(C_BTN), 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
-        lv_obj_set_style_radius(row, 6, 0);
+        lv_obj_set_style_radius(row, SHAPE_SM, 0);
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_shadow_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);

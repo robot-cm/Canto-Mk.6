@@ -245,32 +245,19 @@ function fadeTo(target) {
     pageResult.addFlag(lv.OBJ_FLAG_HIDDEN);
     if (target !== pageResult) pageHack.addFlag(lv.OBJ_FLAG_HIDDEN);  // Result 作 overlay：保留 Hack 作暗化底
     target.removeFlag(lv.OBJ_FLAG_HIDDEN);
-    // Glitch 仅在 Result 可见时运行
+    // M3 motion: page fade-in timer loop removed; switch instantly
+    fadeOverlay.setStyleBgOpa(0, 0);
+    fadeOverlay.addFlag(lv.OBJ_FLAG_HIDDEN);
     if (target === pageResult) startGlitch(); else stopGlitch();
-    fadeOverlay.removeFlag(lv.OBJ_FLAG_HIDDEN);
-    fadeOverlay.setStyleBgOpa(255, 0);
-    var step = 0, steps = 5;   // 30ms * 5 = 150ms fadeIn（timer≥30ms）
-    var t = safeTimer(function () {
-        step++;
-        if (step >= steps) {
-            fadeOverlay.setStyleBgOpa(0, 0);
-            fadeOverlay.addFlag(lv.OBJ_FLAG_HIDDEN);
-            t.delete();
-            // Hack 页可见 + 布局完成后，实测盒做相交断言（绕过隐藏页坐标 0 的坑）
-            if (target === pageHack) {
-                var at2 = safeTimer(function () {
-                    try { auditLayout(); } catch (e) { R.jerryErrors++; LOG("[breach-err] auditLayout: " + (e && e.message ? e.message : String(e))); }
-                    at2.delete();
-                }, 60, null);
-                at2.setRepeatCount(1);
-                at2.setAutoDelete(true);
-            }
-            return;
-        }
-        fadeOverlay.setStyleBgOpa(255 - Math.floor(255 * step / steps), 0);
-    }, 30, null);
-    t.setRepeatCount(-1);
-    t.setAutoDelete(true);
+    // Hack 页可见 + 布局完成后，实测盒做相交断言（绕过隐藏页坐标 0 的坑）
+    if (target === pageHack) {
+        var at2 = safeTimer(function () {
+            try { auditLayout(); } catch (e) { R.jerryErrors++; LOG("[breach-err] auditLayout: " + (e && e.message ? e.message : String(e))); }
+            at2.delete();
+        }, 60, null);
+        at2.setRepeatCount(1);
+        at2.setAutoDelete(true);
+    }
 }
 
 // ===================== P1 Boot 页 =====================
@@ -304,12 +291,13 @@ bootHint.setText("TAP ROW/COL TO MATCH SEQS");
 
 function startBoot() {
     var full = "BREACH PROTOCOL";
-    var ti = 0;
+    // M3 motion: typewriter animation removed; show full title, brief static boot then enter
+    bootTitle.setText(full);
     var tw = safeTimer(function () {
-        ti++;
-        bootTitle.setText(full.substring(0, ti));
-        if (ti >= full.length) { tw.delete(); newGame(); fadeTo(pageHack); }   // 打字结束直接开局（无逐格进度条）
-    }, 50, null);
+        tw.delete();
+        newGame();
+        fadeTo(pageHack);
+    }, 200, null);
     tw.setRepeatCount(-1);
     tw.setAutoDelete(true);
 }
@@ -779,43 +767,17 @@ function startTerminal(fin) {
     termBox.setStyleBgColor(hex(anyOk ? 0x07140B : 0x140708), 0);
     resProgress.setStyleTextColor(hex(anyOk ? GREEN : RED), 0);
     resProgress.setText(fin.status);
-    resProgress.addFlag(lv.OBJ_FLAG_HIDDEN);   // 打字机结束才出现
-    for (var i = 0; i < termLbls.length; i++) {
-        termLbls[i].setText("");
-        if (i < rows.length) termLbls[i].setStyleTextColor(hex(rows[i].ok ? GREEN : RED), 0);
-    }
+    // M3 motion: terminal typewriter + status flicker removed; show results instantly
+    resProgress.removeFlag(lv.OBJ_FLAG_HIDDEN);
     if (typeTimer) { try { typeTimer.delete(); } catch (e2) {} typeTimer = null; }
-    var ri = 0, ci = 0;
-    typeTimer = safeTimer(function () {
-        if (ri >= rows.length) {
-            typeTimer.delete();
-            typeTimer = null;
-            // 状态行出现 + 闪烁 4 次
-            resProgress.removeFlag(lv.OBJ_FLAG_HIDDEN);
-            var flick = 0;
-            var ft = safeTimer(function () {
-                flick++;
-                if (flick % 2 === 1) resProgress.addFlag(lv.OBJ_FLAG_HIDDEN);
-                else resProgress.removeFlag(lv.OBJ_FLAG_HIDDEN);
-                if (flick >= 8) { try { ft.delete(); } catch (e3) {} }
-            }, 100, null);
-            ft.setRepeatCount(-1);
-            ft.setAutoDelete(true);
-            return;
-        }
-        var row = rows[ri];
-        ci += 3;   // 每帧 3 字符
-        if (ci >= row.text.length) {
-            termLbls[ri].setText(row.text);
-            ri++;
-            ci = 0;
+    for (var i = 0; i < termLbls.length; i++) {
+        if (i < rows.length) {
+            termLbls[i].setText(rows[i].text);
+            termLbls[i].setStyleTextColor(hex(rows[i].ok ? GREEN : RED), 0);
         } else {
-            var caret = CARET_CHARS.charAt(Math.floor(Math.random() * CARET_CHARS.length));
-            termLbls[ri].setText(row.text.substring(0, ci) + caret);
+            termLbls[i].setText("");
         }
-    }, 30, null);
-    typeTimer.setRepeatCount(-1);
-    typeTimer.setAutoDelete(true);
+    }
 }
 
 // ===================== P3 Result 内容（overlay Opa230 + 标题 + 终端打字机 + INSTALLED/FAILED + RETRY + Glitch） =====================
@@ -942,23 +904,9 @@ function pickLevel(li) {
 }
 refreshLevelBtns();
 
-// Glitch 故障特效（池化 timer；timer≥30ms；仅 Result 可见时运行）
+// Glitch 故障特效已移除（原为 Result 页持续 40ms 循环 timer，占用 CPU）；状态标题保持稳定显示
 var glitchTimer = null;
-function startGlitch() {
-    if (glitchTimer) return;
-    glitchTimer = safeTimer(function () {
-        try {
-            if (pageResult.hasFlag(lv.OBJ_FLAG_HIDDEN)) { stopGlitch(); return; }
-            var jx = (Math.floor(Math.random() * 7) - 3);   // -3..3 水平抖动
-            resStatus.setPos(10 + jx, 28);
-            // 偶发错位色（RGB 撕裂感）：失败时闪青、成功时闪黄。Glitch 占空比≈20% ≤30%，基色恒读红/绿
-            if (Math.random() < 0.20) resStatus.setStyleTextColor(hex(state.win ? YELLOW : 0x00FFFF), 0);
-            else resStatus.setStyleTextColor(hex(state.win ? GREEN : RED), 0);
-        } catch (e) { R.jerryErrors++; stopGlitch(); }
-    }, 40, null);
-    glitchTimer.setRepeatCount(-1);
-    glitchTimer.setAutoDelete(false);
-}
+function startGlitch() { /* M3 motion: continuous glitch loop removed */ }
 function stopGlitch() {
     if (glitchTimer) { glitchTimer.delete(); glitchTimer = null; }
     resStatus.setPos(10, 28);

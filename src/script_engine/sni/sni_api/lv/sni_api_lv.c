@@ -15392,7 +15392,7 @@ jerry_value_t sni_api_lv_anim_set_time(const jerry_call_info_t* call_info_p,
     uint32_t arg_duration;
     arg_duration = sni_tb_js2c_uint32(args_p[0]);
 
-    lv_anim_set_time(self_obj, arg_duration);
+    lv_anim_set_duration(self_obj, arg_duration);
     return jerry_undefined();
 }
 
@@ -16145,7 +16145,7 @@ jerry_value_t sni_api_prop_set_anim_time(const jerry_call_info_t* call_info_p,
     uint32_t prop_value;
     prop_value = sni_tb_js2c_uint32(args_p[0]);
 
-    lv_anim_set_time(self_obj, prop_value);
+    lv_anim_set_duration(self_obj, prop_value);
     return jerry_undefined();
 }
 

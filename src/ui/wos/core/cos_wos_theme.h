@@ -10,18 +10,19 @@ extern "C" {
 #endif
 
 #include "lvgl.h"
+#include "cos_theme.h"
 
-/* ---- Color tokens ---- */
-#define WOS_COLOR_BG             lv_color_hex(0x000000) /* OLED deep black */
-#define WOS_COLOR_CARD           lv_color_hex(0x1A1E26) /* glass card base */
-#define WOS_COLOR_TEXT_PRIMARY   lv_color_hex(0xF5F0F0)
-#define WOS_COLOR_TEXT_SECONDARY lv_color_hex(0x8A8F98)
-#define WOS_COLOR_ACCENT         lv_color_hex(0xB0949E) /* Monet purple */
-#define WOS_COLOR_ACCENT_ALT     lv_color_hex(0x7AD0FF) /* Aurora blue */
+/* ---- Color tokens (mapped to M3 color roles) ---- */
+#define WOS_COLOR_BG             C_SURFACE
+#define WOS_COLOR_CARD           C_SURFACE_CONTAINER
+#define WOS_COLOR_TEXT_PRIMARY   C_ON_SURFACE
+#define WOS_COLOR_TEXT_SECONDARY C_ON_SURFACE_VARIANT
+#define WOS_COLOR_ACCENT         C_PRIMARY
+#define WOS_COLOR_ACCENT_ALT     C_TERTIARY
 
 /* ---- Radius / font / spacing tokens ---- */
-#define WOS_RADIUS_CARD   16
-#define WOS_RADIUS_PILL   999
+#define WOS_RADIUS_CARD   SHAPE_LG
+#define WOS_RADIUS_PILL   SHAPE_FULL
 #define WOS_FONT_XXL      28
 #define WOS_FONT_XL       20
 #define WOS_FONT_MD       14

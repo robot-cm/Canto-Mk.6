@@ -163,7 +163,7 @@ static lv_obj_t *_bt_device_row_create(lv_obj_t *parent, const cos_bt_device_t *
     lv_obj_t *round = lv_obj_create(row);
     lv_obj_set_size(round, 32, 32);
     lv_obj_set_style_bg_color(round, COS_COLOR_BLUE, 0);
-    lv_obj_set_style_radius(round, 8, 0);
+    lv_obj_set_style_radius(round, SHAPE_SM, 0);
     lv_obj_set_style_border_width(round, 0, 0);
     lv_obj_set_style_pad_all(round, 0, 0);
     lv_obj_align(round, LV_ALIGN_LEFT_MID, 12, 0);
@@ -427,7 +427,7 @@ static lv_obj_t *_wifi_ap_row_create(lv_obj_t *parent, const cos_wifi_ap_t *ap, 
     lv_obj_t *round = lv_obj_create(row);
     lv_obj_set_size(round, 36, 36);
     lv_obj_set_style_bg_color(round, COS_COLOR_BLUE, 0);
-    lv_obj_set_style_radius(round, 8, 0);
+    lv_obj_set_style_radius(round, SHAPE_SM, 0);
     lv_obj_set_style_border_width(round, 0, 0);
     lv_obj_set_style_pad_all(round, 0, 0);
     lv_obj_align(round, LV_ALIGN_LEFT_MID, 14, 0);

@@ -211,7 +211,7 @@ static void _gallery_on_enter(cos_activity_t *activity)
     lv_obj_t *back = lv_button_create(view);
     lv_obj_set_size(back, 44, 28);
     lv_obj_align(back, LV_ALIGN_TOP_LEFT, 8, 14);
-    lv_obj_set_style_bg_color(back, lv_color_hex(0x2F80ED), 0);
+    lv_obj_set_style_bg_color(back, lv_color_hex(0xAAC7FF), 0);   /* C_PRIMARY */
     lv_obj_t *bl = lv_label_create(back);
     lv_label_set_text(bl, "Back");
     lv_obj_set_style_text_font(bl, &lv_font_montserrat_14, 0);
@@ -227,7 +227,7 @@ static void _gallery_on_enter(cos_activity_t *activity)
     lv_obj_t *prev = lv_button_create(view);
     lv_obj_set_size(prev, 56, 32);
     lv_obj_align(prev, LV_ALIGN_BOTTOM_LEFT, 14, -16);
-    lv_obj_set_style_bg_color(prev, lv_color_hex(0x374151), 0);
+    lv_obj_set_style_bg_color(prev, lv_color_hex(0x282A30), 0);   /* C_SURFACE_CONTAINER_HIGH */
     lv_obj_t *pl = lv_label_create(prev);
     lv_label_set_text(pl, "<");
     lv_obj_center(pl);
@@ -236,7 +236,7 @@ static void _gallery_on_enter(cos_activity_t *activity)
     lv_obj_t *next = lv_button_create(view);
     lv_obj_set_size(next, 56, 32);
     lv_obj_align(next, LV_ALIGN_BOTTOM_RIGHT, -14, -16);
-    lv_obj_set_style_bg_color(next, lv_color_hex(0x374151), 0);
+    lv_obj_set_style_bg_color(next, lv_color_hex(0x282A30), 0);   /* C_SURFACE_CONTAINER_HIGH */
     lv_obj_t *nl = lv_label_create(next);
     lv_label_set_text(nl, ">");
     lv_obj_center(nl);
@@ -245,7 +245,7 @@ static void _gallery_on_enter(cos_activity_t *activity)
     lv_obj_t *counter = lv_label_create(view);
     lv_label_set_text(counter, "0/0");
     lv_obj_set_style_text_font(counter, &lv_font_montserrat_14, 0);
-    lv_obj_set_style_text_color(counter, lv_color_hex(0x9AA4B2), 0);
+    lv_obj_set_style_text_color(counter, lv_color_hex(0xC0C6D5), 0);   /* C_ON_SURFACE_VARIANT */
     lv_obj_align(counter, LV_ALIGN_BOTTOM_MID, 0, -22);
     s_gctx.counter = counter;
 

@@ -55,6 +55,7 @@
 #include "cos_storage_paths.h"
 #include "cos_font.h"
 #include "cos_icon.h"
+#include "cos_theme.h"
 #include "input/touch/cos_touch.h"
 #include "ui/system/cos_round_clip.h"
 #include "cos_round_keyboard.h"
@@ -105,15 +106,15 @@
 #define TH_FM_MARQ_MS      40             /* marquee tick period (25px/s) */
 #define TH_FM_TIPS_Y       204            /* root-dir tip (screen y)      */
 
-#define _UI_BG        0x12121A            /* background (Album style)     */
-#define _UI_CARD      0xFFFFFF
+#define _UI_BG        0x111319            /* C_SURFACE                     */
+#define _UI_CARD      0xDFE2EA            /* C_ON_SURFACE (card stroke)     */
 #define _UI_CARD_OPA  8
-#define _UI_TEXT      0xFFFFFF
-#define _UI_DIM       0x8A8F98
-#define _UI_ACCENT    0x6CB6FF            /* directories in the FM         */
-#define _UI_BTN_BG    0x1E1E2E            /* arrow button background      */
-#define _UI_CAPSULE   0x34343F            /* bottom action capsule        */
-#define _UI_PANEL     0x1E1E2E
+#define _UI_TEXT      0xDFE2EA            /* C_ON_SURFACE                  */
+#define _UI_DIM       0xC0C6D5            /* C_ON_SURFACE_VARIANT          */
+#define _UI_ACCENT    0xAAC7FF            /* C_PRIMARY                     */
+#define _UI_BTN_BG    0x191C21            /* C_SURFACE_CONTAINER_LOW       */
+#define _UI_CAPSULE   0x282A30            /* C_SURFACE_CONTAINER_HIGH      */
+#define _UI_PANEL     0x191C21            /* C_SURFACE_CONTAINER_LOW       */
 
 #define _UI_STAR_ON    0xFFC83D           /* favorited: highlighted gold  */
 #define _UI_STAR_OFF   0x4A4D55           /* canceled: low-brightness     */
@@ -681,7 +682,7 @@ static void _pj_open(void)
     lv_obj_set_style_bg_opa(s_pj_ta, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(s_pj_ta, 1, 0);
     lv_obj_set_style_border_color(s_pj_ta, lv_color_hex(_UI_ACCENT), 0);
-    lv_obj_set_style_radius(s_pj_ta, 8, 0);
+    lv_obj_set_style_radius(s_pj_ta, SHAPE_SM, 0);
     lv_obj_set_style_pad_all(s_pj_ta, 2, 0);
     lv_obj_set_style_text_color(s_pj_ta, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_text_align(s_pj_ta, LV_TEXT_ALIGN_CENTER, 0);
@@ -1228,7 +1229,7 @@ static void _fm_make_row(int i)
     lv_obj_set_style_bg_opa(row, i % 2 ? 12 : 0, 0);      /* faint zebra */
     lv_obj_set_style_bg_opa(row, i % 2 ? 12 : 0, LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(row, 40, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(row, 8, 0);
+    lv_obj_set_style_radius(row, SHAPE_SM, 0);
     lv_obj_set_style_border_width(row, 0, 0);
     lv_obj_set_style_pad_all(row, 0, 0);
     lv_obj_set_pos(row, 2, i * TH_FM_ROW_H);
@@ -1271,7 +1272,7 @@ static void _fm_make_row(int i)
     lv_obj_set_style_bg_opa(open, 0, 0);
     lv_obj_set_style_bg_color(open, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(open, 45, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(open, 8, 0);
+    lv_obj_set_style_radius(open, SHAPE_SM, 0);
     lv_obj_add_event_cb(open, _fm_row_cb, LV_EVENT_CLICKED,
                         (void *)(intptr_t)i);
 
@@ -1535,7 +1536,7 @@ static void _fm_open(void)
     lv_obj_set_style_bg_color(s_fm_up_btn, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(s_fm_up_btn, 18, 0);
     lv_obj_set_style_bg_opa(s_fm_up_btn, 70, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(s_fm_up_btn, 8, 0);
+    lv_obj_set_style_radius(s_fm_up_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(s_fm_up_btn, 0, 0);
     lv_obj_set_style_pad_all(s_fm_up_btn, 0, 0);
     lv_obj_add_event_cb(s_fm_up_btn, _fm_up_cb, LV_EVENT_CLICKED, NULL);
@@ -1579,7 +1580,7 @@ static void _fm_open(void)
     lv_obj_set_style_bg_color(close, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(close, 18, 0);
     lv_obj_set_style_bg_opa(close, 70, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(close, 8, 0);
+    lv_obj_set_style_radius(close, SHAPE_SM, 0);
     lv_obj_set_style_border_width(close, 0, 0);
     lv_obj_set_style_pad_all(close, 0, 0);
     lv_obj_add_event_cb(close, _fm_close_cb, LV_EVENT_CLICKED, NULL);
@@ -1596,7 +1597,7 @@ static void _fm_open(void)
     lv_obj_remove_style_all(s_fm_list);
     lv_obj_set_size(s_fm_list, 200, 148);
     lv_obj_set_pos(s_fm_list, 6, 40);
-    lv_obj_set_style_radius(s_fm_list, 10, 0);
+    lv_obj_set_style_radius(s_fm_list, SHAPE_MD, 0);
     lv_obj_set_style_pad_all(s_fm_list, 0, 0);
     lv_obj_set_style_border_width(s_fm_list, 0, 0);
     lv_obj_add_flag(s_fm_list, LV_OBJ_FLAG_SCROLLABLE);
@@ -1619,7 +1620,7 @@ static void _fm_open(void)
     lv_obj_set_pos(s_fm_pos_btn, 86, 172);
     lv_obj_set_style_bg_color(s_fm_pos_btn, lv_color_hex(_UI_CAPSULE), 0);
     lv_obj_set_style_bg_opa(s_fm_pos_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_fm_pos_btn, 15, 0);
+    lv_obj_set_style_radius(s_fm_pos_btn, SHAPE_FULL, 0);
     lv_obj_set_style_border_width(s_fm_pos_btn, 0, 0);
     lv_obj_add_event_cb(s_fm_pos_btn, _fm_pos_cb, LV_EVENT_CLICKED, NULL);
     s_fm_pos_img = lv_image_create(s_fm_pos_btn);
@@ -1887,7 +1888,7 @@ static void _stars_rebuild(void)
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(row, lv_color_hex(_UI_TEXT), 0);
         lv_obj_set_style_bg_opa(row, i % 2 ? 12 : 0, 0);
-        lv_obj_set_style_radius(row, 8, 0);
+        lv_obj_set_style_radius(row, SHAPE_SM, 0);
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
         lv_obj_set_pos(row, 2, i * TH_FM_ROW_H);
@@ -1912,7 +1913,7 @@ static void _stars_rebuild(void)
         lv_obj_clear_flag(starbtn, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_opa(starbtn, 0, 0);
         lv_obj_set_style_bg_opa(starbtn, 60, LV_STATE_PRESSED);
-        lv_obj_set_style_radius(starbtn, 6, 0);
+        lv_obj_set_style_radius(starbtn, SHAPE_SM, 0);
         lv_obj_add_event_cb(starbtn, _stars_star_cb, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         lv_obj_t *star = lv_image_create(starbtn);
@@ -1932,7 +1933,7 @@ static void _stars_rebuild(void)
         lv_obj_clear_flag(arrbtn, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_opa(arrbtn, 0, 0);
         lv_obj_set_style_bg_opa(arrbtn, 60, LV_STATE_PRESSED);
-        lv_obj_set_style_radius(arrbtn, 6, 0);
+        lv_obj_set_style_radius(arrbtn, SHAPE_SM, 0);
         lv_obj_add_event_cb(arrbtn, _stars_arrow_cb, LV_EVENT_CLICKED,
                             (void *)(intptr_t)i);
         lv_obj_t *arr = lv_label_create(arrbtn);
@@ -1998,7 +1999,7 @@ static void _stars_open(void)
     lv_obj_set_pos(close, 176, 8);
     lv_obj_set_style_bg_color(close, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(close, 18, 0);
-    lv_obj_set_style_radius(close, 8, 0);
+    lv_obj_set_style_radius(close, SHAPE_SM, 0);
     lv_obj_add_event_cb(close, _stars_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *cl = lv_label_create(close);
     lv_obj_set_style_text_font(cl, &COS_FONT_ICON, 0);
@@ -2013,7 +2014,7 @@ static void _stars_open(void)
     lv_obj_remove_style_all(s_stars_list);
     lv_obj_set_size(s_stars_list, 200, 152);
     lv_obj_set_pos(s_stars_list, 6, 38);
-    lv_obj_set_style_radius(s_stars_list, 10, 0);
+    lv_obj_set_style_radius(s_stars_list, SHAPE_MD, 0);
     lv_obj_set_style_pad_all(s_stars_list, 0, 0);
     lv_obj_set_style_border_width(s_stars_list, 0, 0);
     lv_obj_add_flag(s_stars_list, LV_OBJ_FLAG_SCROLLABLE);
@@ -2032,7 +2033,7 @@ static void _stars_open(void)
     lv_obj_set_pos(s_stars_fab_btn, 86, 162);
     lv_obj_set_style_bg_color(s_stars_fab_btn, lv_color_hex(_UI_CAPSULE), 0);
     lv_obj_set_style_bg_opa(s_stars_fab_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_stars_fab_btn, 15, 0);
+    lv_obj_set_style_radius(s_stars_fab_btn, SHAPE_FULL, 0);
     lv_obj_set_style_border_width(s_stars_fab_btn, 0, 0);
     lv_obj_add_event_cb(s_stars_fab_btn, _stars_fab_cb, LV_EVENT_CLICKED, NULL);
     s_stars_fab_img = lv_image_create(s_stars_fab_btn);
@@ -2085,7 +2086,7 @@ static lv_obj_t *_make_arrow(lv_obj_t *parent, lv_align_t align, int x, int y,
     lv_obj_set_style_bg_color(btn, lv_color_hex(_UI_BTN_BG), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_opa(btn, 200, LV_STATE_PRESSED);  /* press feedback */
-    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_radius(btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_clear_flag(btn, LV_OBJ_FLAG_SCROLLABLE);
@@ -2175,7 +2176,7 @@ static void _build_ui(cos_activity_t *act)
     lv_obj_set_pos(s_card, 36, 60);
     lv_obj_set_style_bg_color(s_card, lv_color_hex(_UI_CARD), 0);
     lv_obj_set_style_bg_opa(s_card, _UI_CARD_OPA, 0);
-    lv_obj_set_style_radius(s_card, 12, 0);
+    lv_obj_set_style_radius(s_card, SHAPE_MD, 0);
     lv_obj_set_style_border_width(s_card, 0, 0);
     lv_obj_set_style_pad_all(s_card, 0, 0);
     lv_obj_add_flag(s_card, LV_OBJ_FLAG_SCROLLABLE);
@@ -2214,7 +2215,7 @@ static void _build_ui(cos_activity_t *act)
     lv_obj_set_style_bg_color(s_pj_btn, lv_color_hex(_UI_BTN_BG), 0);
     lv_obj_set_style_bg_opa(s_pj_btn, LV_OPA_COVER, 0);
     lv_obj_set_style_bg_opa(s_pj_btn, 200, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(s_pj_btn, 6, 0);
+    lv_obj_set_style_radius(s_pj_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(s_pj_btn, 0, 0);
     lv_obj_set_style_pad_all(s_pj_btn, 0, 0);
     lv_obj_clear_flag(s_pj_btn, LV_OBJ_FLAG_SCROLLABLE);
@@ -2235,7 +2236,7 @@ static void _build_ui(cos_activity_t *act)
     lv_obj_set_size(s_capsule, 132, 40);
     lv_obj_set_style_bg_color(s_capsule, lv_color_hex(_UI_CAPSULE), 0);
     lv_obj_set_style_bg_opa(s_capsule, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_capsule, 20, 0);   /* pill shape = h/2 */
+    lv_obj_set_style_radius(s_capsule, SHAPE_FULL, 0);   /* pill shape = h/2 */
     lv_obj_set_style_border_width(s_capsule, 0, 0);
     lv_obj_set_pos(s_capsule, (240 - 132) / 2, 240 - 20 - 40);  /* y = 180 */
 

@@ -17,16 +17,16 @@
 /* Macros and Definitions -------------------------------------*/
 #define _DEBOUNCE_PERIOD 200
 /************************** Text **************************/
-#define TEXT_COLOR COS_COLOR_WHITE
+#define TEXT_COLOR C_ON_SURFACE
 /************************** View **************************/
-#define VIEW_BG_COLOR COS_COLOR_BLACK
+#define VIEW_BG_COLOR C_SURFACE
 /************************** List **************************/
-#define LIST_BG_COLOR COS_COLOR_BLACK
+#define LIST_BG_COLOR C_SURFACE
 /************************** Switch **************************/
-#define SWITCH_BG_COLOR COS_COLOR_TEXT_GREY
+#define SWITCH_BG_COLOR C_PRIMARY
 /************************** Slider **************************/
-#define SLIDER_MAIN_COLOR COS_COLOR_TEXT_GREY
-#define SLIDER_BG_COLOR lv_color_hex(0x262737)
+#define SLIDER_MAIN_COLOR C_PRIMARY
+#define SLIDER_BG_COLOR C_SURFACE_VARIANT
 
 /* Variables --------------------------------------------------*/
 static lv_style_t style_button;
@@ -69,7 +69,7 @@ void _init_style_button(void)
 {
     lv_style_init(&style_button);
     lv_style_set_bg_color(&style_button, COS_THEME_SECONDARY_COLOR);
-    lv_style_set_radius(&style_button, LV_RADIUS_CIRCLE);
+    lv_style_set_radius(&style_button, SHAPE_FULL);
 }
 
 void _init_style_view(void)
@@ -96,7 +96,7 @@ void _init_style_label(void)
 void _init_style_switch(void)
 {
     lv_style_init(&style_switch_main);
-    lv_style_set_bg_color(&style_switch_main, COS_COLOR_GREY);
+    lv_style_set_bg_color(&style_switch_main, C_SURFACE_VARIANT);
 
     lv_style_init(&style_switch_indicator);
     lv_style_set_bg_color(&style_switch_indicator, SWITCH_BG_COLOR);
@@ -113,7 +113,7 @@ void _init_style_slider(void)
 {
     static const lv_style_prop_t props[] = {LV_STYLE_BG_COLOR, 0};
     static lv_style_transition_dsc_t transition_dsc;
-    lv_style_transition_dsc_init(&transition_dsc, props, lv_anim_path_linear, 300, 0, NULL);
+    lv_style_transition_dsc_init(&transition_dsc, props, lv_anim_path_ease_out, MOTION_CONTROL, 0, NULL);
 
     lv_style_init(&style_slider_main);
     lv_style_set_bg_opa(&style_slider_main, LV_OPA_COVER);
@@ -143,10 +143,10 @@ void _init_style_slider(void)
 void _init_style_roller(void)
 {
     lv_style_init(&style_roller_main);
-    lv_style_set_bg_color(&style_roller_main, COS_COLOR_BLACK);
-    lv_style_set_border_color(&style_roller_main, COS_COLOR_DARK_GREY_1);
-    lv_style_set_radius(&style_roller_main, 20);
-    lv_style_set_text_color(&style_roller_main, COS_COLOR_DARK_GREY_2);
+    lv_style_set_bg_color(&style_roller_main, C_SURFACE);
+    lv_style_set_border_color(&style_roller_main, C_OUTLINE_VARIANT);
+    lv_style_set_radius(&style_roller_main, SHAPE_LG);
+    lv_style_set_text_color(&style_roller_main, C_ON_SURFACE);
 
     lv_style_init(&style_roller_selected);
     lv_style_set_bg_opa(&style_roller_selected, LV_OPA_TRANSP);

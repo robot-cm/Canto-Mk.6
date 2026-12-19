@@ -30,6 +30,7 @@
 #include "cos_mem.h"
 #include "cos_log.h"
 #include "cos_font.h"
+#include "cos_theme.h"
 #include "ui/system/cos_round_clip.h"
 #include "services/storage/cos_service_storage.h"
 #include "lvgl.h"
@@ -231,7 +232,7 @@ static void _build_ui(cos_activity_t *act)
 {
     lv_obj_t *root = cos_activity_get_view(act);
     cos_round_clip(root);
-    lv_obj_set_style_bg_color(root, lv_color_hex(0x0A0A0A), 0);
+    lv_obj_set_style_bg_color(root, lv_color_hex(0x111319), 0);   /* C_SURFACE */
     lv_obj_set_style_bg_opa(root, LV_OPA_COVER, 0);
 
     /* percentage number (top) */
@@ -245,21 +246,21 @@ static void _build_ui(cos_activity_t *act)
     s_name = lv_label_create(root);
     lv_label_set_text(s_name, _pm_res_name());
     cos_label_set_font_size(s_name, COS_FONT_SIZE_SMALL);
-    lv_obj_set_style_text_color(s_name, lv_color_hex(0x888888), 0);
+    lv_obj_set_style_text_color(s_name, lv_color_hex(0xC0C6D5), 0);   /* C_ON_SURFACE_VARIANT */
     lv_obj_align(s_name, LV_ALIGN_TOP_MID, 0, 84);
 
     /* single blue usage curve */
     s_line = lv_line_create(root);
     lv_obj_set_style_line_width(s_line, 2, 0);
-    lv_obj_set_style_line_color(s_line, lv_color_hex(0x3B9EFF), 0);
+    lv_obj_set_style_line_color(s_line, lv_color_hex(0xAAC7FF), 0);   /* C_PRIMARY */
     lv_obj_set_style_line_rounded(s_line, true, 0);
 
     /* right-arrow button (lower-right, inside the circle) */
     lv_obj_t *btn = lv_button_create(root);
     lv_obj_set_size(btn, 34, 34);
     lv_obj_align(btn, LV_ALIGN_CENTER, 68, 58);
-    lv_obj_set_style_radius(btn, 17, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0x222831), 0);
+    lv_obj_set_style_radius(btn, SHAPE_FULL, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_hex(0x282A30), 0);   /* C_SURFACE_CONTAINER_HIGH */
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
     lv_obj_set_style_border_width(btn, 0, 0);
     lv_obj_set_style_shadow_width(btn, 0, 0);

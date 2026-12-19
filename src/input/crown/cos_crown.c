@@ -39,6 +39,7 @@
 /* Variables --------------------------------------------------*/
 static lv_obj_t *scrollable_obj = NULL;
 static lv_obj_t *scrollable_root = NULL;
+static lv_style_t scrollable_focus_style;
 static int8_t encoder_reverse = -1;
 static lv_obj_t *scrollbar = NULL;
 static lv_timer_t *scrollbar_hide_timer = NULL;
@@ -168,6 +169,12 @@ static void _clear_scrollable_obj(void)
         while (lv_obj_remove_event_cb(scrollable_root, _clear_scrollable_obj_cb))
         {
         }
+    }
+
+    /* Remove the visible crown-focus outline (M3 accessibility) before clearing. */
+    if (scrollable_obj && lv_obj_is_valid(scrollable_obj))
+    {
+        lv_obj_remove_style(scrollable_obj, &scrollable_focus_style, 0);
     }
 
     scrollable_obj = NULL;
@@ -430,6 +437,10 @@ static void _apply_scrollable_obj(lv_obj_t *obj, bool enforce_active_view_scope)
 
     scrollable_obj = obj;
     scrollable_root = root;
+    /* Visible crown-focus outline: M3 requires keyboard/encoder users to see focus.
+     * The crown is not an LVGL ENCODER indev (no lv_group), so we add a 2px outline
+     * to the target object as a lightweight, cost-free focus indicator. */
+    lv_obj_add_style(obj, &scrollable_focus_style, 0);
     lv_obj_add_flag(obj, LV_OBJ_FLAG_EVENT_BUBBLE);
     lv_obj_add_event_cb(obj, _scrollable_obj_scrolled_cb, LV_EVENT_SCROLL, NULL);
     lv_obj_add_event_cb(obj, _scrollable_obj_scroll_start_cb, LV_EVENT_SCROLL_BEGIN, NULL);
@@ -566,6 +577,13 @@ void cos_crown_button_report(cos_button_state_t state)
 
 void cos_crown_init(void)
 {
+    /* Focus outline for the crown's current scroll target (M3 visible focus). */
+    lv_style_init(&scrollable_focus_style);
+    lv_style_set_outline_width(&scrollable_focus_style, 2);
+    lv_style_set_outline_color(&scrollable_focus_style, C_PRIMARY);
+    lv_style_set_outline_opa(&scrollable_focus_style, LV_OPA_COVER);
+    lv_style_set_outline_pad(&scrollable_focus_style, 2);
+
     scrollbar = lv_bar_create(lv_layer_sys());
     lv_bar_set_mode(scrollbar, LV_BAR_MODE_RANGE);
     lv_bar_set_range(scrollbar, _SCROLLBAR_HEIGHT, 0);

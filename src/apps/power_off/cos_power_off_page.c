@@ -24,6 +24,7 @@
 #include "cos_log.h"
 #include "cos_service_pm.h"
 #include "cos_font.h"
+#include "cos_theme.h"
 
 /* ---------- 阶段状态 ---------- */
 typedef enum
@@ -67,7 +68,8 @@ static void _stage_fade_to(_stage_t next)
     lv_anim_set_var(&a, s_stage);
     lv_anim_set_exec_cb(&a, _stage_opa_cb);
     lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
-    lv_anim_set_time(&a, 250);
+    lv_anim_set_duration(&a, MOTION_MEDIUM);
+    lv_anim_set_path_cb(&a, lv_anim_path_ease_out);
     lv_anim_set_ready_cb(&a, _stage_ready_cb);
     lv_anim_start(&a);
 }
@@ -145,7 +147,7 @@ static void _stage_update_fields(void)
         lv_snprintf(buf, sizeof(buf), "%02d", s_val[i]);
         lv_label_set_text(s_fld[i], buf);
         lv_obj_set_style_text_color(s_fld[i],
-                                    (i == s_sel) ? lv_color_hex(0xF9A825) : lv_color_white(), 0);
+                                    (i == s_sel) ? C_PRIMARY : C_ON_SURFACE, 0);
     }
 }
 
@@ -166,48 +168,48 @@ static void _stage_create(_stage_t stage)
     {
         lv_obj_t *st = _stage_new();
 
-        /* 绿色 SLEEP 圆钮 */
+        /* SLEEP 圆钮 */
         lv_obj_t *g = lv_btn_create(st);
         lv_obj_set_size(g, 76, 76);
-        lv_obj_set_style_radius(g, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(g, lv_color_hex(0x43A047), 0);
-        lv_obj_set_style_bg_color(g, lv_color_hex(0x2E7D32), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(g, SHAPE_FULL, 0);
+        lv_obj_set_style_bg_color(g, C_SECONDARY_CONTAINER, 0);
+        lv_obj_set_style_bg_color(g, lv_color_darken(C_SECONDARY_CONTAINER, 15), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(g, LV_OPA_COVER, 0);
         lv_obj_align(g, LV_ALIGN_CENTER, -44, -16);
         lv_obj_add_event_cb(g, _green_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *gl = lv_label_create(g);
         lv_label_set_text(gl, "SLEEP");
-        lv_obj_set_style_text_color(gl, lv_color_white(), 0);
-        cos_label_set_font_size(gl, COS_FONT_SIZE_EXTRA_SMALL);
+        lv_obj_set_style_text_color(gl, C_ON_SECONDARY_CONTAINER, 0);
+        cos_label_set_font_size(gl, T_BODY);
         lv_obj_center(gl);
 
-        /* 黄色 TIMER 圆钮 */
+        /* TIMER 圆钮 */
         lv_obj_t *y = lv_btn_create(st);
         lv_obj_set_size(y, 76, 76);
-        lv_obj_set_style_radius(y, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(y, lv_color_hex(0xF9A825), 0);
-        lv_obj_set_style_bg_color(y, lv_color_hex(0xF57F17), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(y, SHAPE_FULL, 0);
+        lv_obj_set_style_bg_color(y, C_TERTIARY_CONTAINER, 0);
+        lv_obj_set_style_bg_color(y, lv_color_darken(C_TERTIARY_CONTAINER, 15), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(y, LV_OPA_COVER, 0);
         lv_obj_align(y, LV_ALIGN_CENTER, 44, -16);
         lv_obj_add_event_cb(y, _yellow_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *yl = lv_label_create(y);
         lv_label_set_text(yl, "TIMER");
-        lv_obj_set_style_text_color(yl, lv_color_white(), 0);
-        cos_label_set_font_size(yl, COS_FONT_SIZE_EXTRA_SMALL);
+        lv_obj_set_style_text_color(yl, C_ON_TERTIARY_CONTAINER, 0);
+        cos_label_set_font_size(yl, T_BODY);
         lv_obj_center(yl);
 
         /* 按钮说明 */
         lv_obj_t *gsub = lv_label_create(st);
         lv_label_set_text(gsub, "HOLD TO WAKE");
         lv_obj_align(gsub, LV_ALIGN_CENTER, -44, 42);
-        lv_obj_set_style_text_color(gsub, lv_color_hex(0xB0B0B0), 0);
-        cos_label_set_font_size(gsub, COS_FONT_SIZE_MICRO);
+        lv_obj_set_style_text_color(gsub, C_ON_SURFACE_VARIANT, 0);
+        cos_label_set_font_size(gsub, T_LABEL);
 
         lv_obj_t *ysub = lv_label_create(st);
         lv_label_set_text(ysub, "SET WAKE TIMER");
         lv_obj_align(ysub, LV_ALIGN_CENTER, 44, 42);
-        lv_obj_set_style_text_color(ysub, lv_color_hex(0xB0B0B0), 0);
-        cos_label_set_font_size(ysub, COS_FONT_SIZE_MICRO);
+        lv_obj_set_style_text_color(ysub, C_ON_SURFACE_VARIANT, 0);
+        cos_label_set_font_size(ysub, T_LABEL);
 
         COS_LOG_D("Power-off page: mode choose shown");
     }
@@ -219,25 +221,25 @@ static void _stage_create(_stage_t stage)
         lv_obj_t *title = lv_label_create(st);
         lv_label_set_text(title, "WAKE TIMER");
         lv_obj_align(title, LV_ALIGN_TOP_MID, 0, 24);
-        lv_obj_set_style_text_color(title, lv_color_hex(0xFFFFFF), 0);
-        cos_label_set_font_size(title, COS_FONT_SIZE_MEDIUM);
+        lv_obj_set_style_text_color(title, C_ON_SURFACE, 0);
+        cos_label_set_font_size(title, T_HEADLINE);
 
         /* BACK(左上) */
         lv_obj_t *back = lv_btn_create(st);
         lv_obj_set_size(back, 88, 36);
-        lv_obj_set_style_radius(back, 18, 0);
-        lv_obj_set_style_bg_color(back, lv_color_hex(0x37474F), 0);
-        lv_obj_set_style_bg_color(back, lv_color_hex(0x263238), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(back, SHAPE_FULL, 0);
+        lv_obj_set_style_bg_color(back, C_SURFACE_CONTAINER_HIGH, 0);
+        lv_obj_set_style_bg_color(back, C_SURFACE_CONTAINER_HIGHEST, LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(back, LV_OPA_COVER, 0);
         lv_obj_align(back, LV_ALIGN_TOP_LEFT, 8, 8);
         lv_obj_add_event_cb(back, _back_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *backl = lv_label_create(back);
         lv_label_set_text(backl, "BACK");
-        lv_obj_set_style_text_color(backl, lv_color_white(), 0);
-        cos_label_set_font_size(backl, COS_FONT_SIZE_EXTRA_SMALL);
+        lv_obj_set_style_text_color(backl, C_ON_SURFACE, 0);
+        cos_label_set_font_size(backl, T_BODY);
         lv_obj_center(backl);
 
-        /* HH:MM:SS 字段(点字段切换选中,高亮黄色) */
+        /* HH:MM:SS 字段(点字段切换选中,高亮 primary) */
         const int off[3] = {-48, 0, 48};
         for (int i = 0; i < 3; i++)
         {
@@ -245,15 +247,15 @@ static void _stage_create(_stage_t stage)
             lv_obj_add_flag(s_fld[i], LV_OBJ_FLAG_CLICKABLE);
             lv_obj_add_event_cb(s_fld[i], _field_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
             lv_obj_align(s_fld[i], LV_ALIGN_CENTER, off[i], -18);
-            cos_label_set_font_size(s_fld[i], COS_FONT_SIZE_LARGE);
+            cos_label_set_font_size(s_fld[i], T_DISPLAY);
         }
         for (int i = 0; i < 2; i++)
         {
             lv_obj_t *sep = lv_label_create(st);
             lv_label_set_text(sep, ":");
             lv_obj_align(sep, LV_ALIGN_CENTER, (off[i] + off[i + 1]) / 2, -20);
-            lv_obj_set_style_text_color(sep, lv_color_hex(0x888888), 0);
-            cos_label_set_font_size(sep, COS_FONT_SIZE_LARGE);
+            lv_obj_set_style_text_color(sep, C_ON_SURFACE_VARIANT, 0);
+            cos_label_set_font_size(sep, T_DISPLAY);
         }
 
         /* 加减号按钮(ASCII,任何字体都有) */
@@ -261,33 +263,33 @@ static void _stage_create(_stage_t stage)
         {
             lv_obj_t *b = lv_btn_create(st);
             lv_obj_set_size(b, 44, 44);
-            lv_obj_set_style_radius(b, LV_RADIUS_CIRCLE, 0);
-            lv_obj_set_style_bg_color(b, lv_color_hex(0x546E7A), 0);
-            lv_obj_set_style_bg_color(b, lv_color_hex(0x37474F), LV_STATE_PRESSED);
+            lv_obj_set_style_radius(b, SHAPE_FULL, 0);
+            lv_obj_set_style_bg_color(b, C_SURFACE_CONTAINER_HIGH, 0);
+            lv_obj_set_style_bg_color(b, C_SURFACE_CONTAINER_HIGHEST, LV_STATE_PRESSED);
             lv_obj_set_style_bg_opa(b, LV_OPA_COVER, 0);
             lv_obj_align(b, LV_ALIGN_CENTER, (i == 0) ? -26 : 26, 28);
             lv_obj_add_event_cb(b, _adjust_cb, LV_EVENT_CLICKED,
                                 (void *)(intptr_t)((i == 0) ? -1 : 1));
             lv_obj_t *bl = lv_label_create(b);
             lv_label_set_text(bl, (i == 0) ? "-" : "+");
-            lv_obj_set_style_text_color(bl, lv_color_white(), 0);
-            cos_label_set_font_size(bl, COS_FONT_SIZE_MEDIUM);
+            lv_obj_set_style_text_color(bl, C_ON_SURFACE, 0);
+            cos_label_set_font_size(bl, T_HEADLINE);
             lv_obj_center(bl);
         }
 
         /* START */
         lv_obj_t *start = lv_btn_create(st);
         lv_obj_set_size(start, 160, 44);
-        lv_obj_set_style_radius(start, 22, 0);
-        lv_obj_set_style_bg_color(start, lv_color_hex(0x43A047), 0);
-        lv_obj_set_style_bg_color(start, lv_color_hex(0x2E7D32), LV_STATE_PRESSED);
+        lv_obj_set_style_radius(start, SHAPE_FULL, 0);
+        lv_obj_set_style_bg_color(start, C_PRIMARY, 0);
+        lv_obj_set_style_bg_color(start, lv_color_darken(C_PRIMARY, 20), LV_STATE_PRESSED);
         lv_obj_set_style_bg_opa(start, LV_OPA_COVER, 0);
         lv_obj_align(start, LV_ALIGN_BOTTOM_MID, 0, -24);
         lv_obj_add_event_cb(start, _start_cb, LV_EVENT_CLICKED, NULL);
         lv_obj_t *startl = lv_label_create(start);
         lv_label_set_text(startl, "START");
-        lv_obj_set_style_text_color(startl, lv_color_white(), 0);
-        cos_label_set_font_size(startl, COS_FONT_SIZE_MEDIUM);
+        lv_obj_set_style_text_color(startl, C_ON_PRIMARY, 0);
+        cos_label_set_font_size(startl, T_HEADLINE);
         lv_obj_center(startl);
 
         _stage_update_fields();
@@ -315,7 +317,7 @@ void cos_power_off_page_open(void)
     s_page = lv_obj_create(layer);
     lv_obj_remove_style_all(s_page);
     lv_obj_set_size(s_page, lv_pct(100), lv_pct(100));
-    lv_obj_set_style_bg_color(s_page, lv_color_black(), 0);
+    lv_obj_set_style_bg_color(s_page, C_SURFACE, 0);
     lv_obj_set_style_bg_opa(s_page, LV_OPA_COVER, 0);
     lv_obj_clear_flag(s_page, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_page, LV_OBJ_FLAG_CLICKABLE);
@@ -325,36 +327,34 @@ void cos_power_off_page_open(void)
     lv_obj_t *st = _stage_new();
     s_next_stage = _STAGE_NONE;
 
-    /* 红色圆形关机按钮 */
+    /* 关机按钮(错误色:破坏性操作) */
     lv_obj_t *btn = lv_btn_create(st);
     lv_obj_set_size(btn, 96, 96);
-    lv_obj_set_style_radius(btn, LV_RADIUS_CIRCLE, 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0xE53935), 0);
-    lv_obj_set_style_bg_color(btn, lv_color_hex(0xB71C1C), LV_STATE_PRESSED);
+    lv_obj_set_style_radius(btn, SHAPE_FULL, 0);
+    lv_obj_set_style_bg_color(btn, C_ERROR, 0);
+    lv_obj_set_style_bg_color(btn, lv_color_darken(C_ERROR, 15), LV_STATE_PRESSED);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_shadow_color(btn, lv_color_hex(0xE53935), 0);
-    lv_obj_set_style_shadow_opa(btn, LV_OPA_40, 0);
-    lv_obj_set_style_shadow_width(btn, 24, 0);
+    lv_obj_set_style_shadow_width(btn, 0, 0);
     lv_obj_align(btn, LV_ALIGN_CENTER, 0, -16);
     lv_obj_add_event_cb(btn, _power_btn_cb, LV_EVENT_CLICKED, NULL);
 
     lv_obj_t *icon = lv_label_create(btn);
     lv_label_set_text(icon, LV_SYMBOL_POWER);
     lv_obj_set_style_text_font(icon, &lv_font_montserrat_28, 0);
-    lv_obj_set_style_text_color(icon, lv_color_white(), 0);
+    lv_obj_set_style_text_color(icon, C_ON_ERROR, 0);
     lv_obj_center(icon);
 
     lv_obj_t *hint = lv_label_create(st);
     lv_label_set_text(hint, "Power Off?");
     lv_obj_align(hint, LV_ALIGN_CENTER, 0, 56);
-    lv_obj_set_style_text_color(hint, lv_color_hex(0xFFFFFF), 0);
-    cos_label_set_font_size(hint, COS_FONT_SIZE_MEDIUM);
+    lv_obj_set_style_text_color(hint, C_ON_SURFACE, 0);
+    cos_label_set_font_size(hint, T_HEADLINE);
 
     lv_obj_t *sub = lv_label_create(st);
     lv_label_set_text(sub, "Tap to choose mode");
     lv_obj_align(sub, LV_ALIGN_CENTER, 0, 82);
-    lv_obj_set_style_text_color(sub, lv_color_hex(0xB0B0B0), 0);
-    cos_label_set_font_size(sub, COS_FONT_SIZE_EXTRA_SMALL);
+    lv_obj_set_style_text_color(sub, C_ON_SURFACE_VARIANT, 0);
+    cos_label_set_font_size(sub, T_BODY);
 
     COS_LOG_I("Power-off page opened");
 }

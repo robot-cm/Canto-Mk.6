@@ -23,6 +23,7 @@
 #include "cos_service_storage.h"
 #include "cos_fs_port.h"
 #include "cos_font.h"
+#include "cos_theme.h"
 #include "cos_icon.h"
 #include "cos_input_page.h"
 #include "ui/system/cos_round_clip.h"
@@ -36,11 +37,11 @@
 #define NP_FM_MAX           80
 #define NP_FM_ROW_H         24
 
-#define _UI_BG              0x12121A
-#define _UI_TEXT            0xFFFFFF
-#define _UI_DIM             0x8A8F98
-#define _UI_ACCENT          0x6CB6FF
-#define _UI_PANEL           0x34343F
+#define _UI_BG              0x111319   /* C_SURFACE */
+#define _UI_TEXT            0xDFE2EA   /* C_ON_SURFACE */
+#define _UI_DIM             0xC0C6D5   /* C_ON_SURFACE_VARIANT */
+#define _UI_ACCENT          0xAAC7FF   /* C_PRIMARY */
+#define _UI_PANEL           0x282A30   /* C_SURFACE_CONTAINER_HIGH */
 
 /* Texthub capsule delete icon, create FAB icon + locate FAB icon. */
 extern const lv_image_dsc_t cos_icon_delete;
@@ -348,7 +349,7 @@ static lv_obj_t *np_fm_icon_button(lv_obj_t *parent, int x,
     lv_obj_set_style_bg_opa(btn, 0, 0);
     lv_obj_set_style_bg_color(btn, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(btn, 45, LV_STATE_PRESSED);
-    lv_obj_set_style_radius(btn, 8, 0);
+    lv_obj_set_style_radius(btn, SHAPE_SM, 0);
     lv_obj_add_event_cb(btn, cb, LV_EVENT_CLICKED, (void *)(intptr_t)index);
 
     if (glyph)
@@ -385,7 +386,7 @@ static void np_fm_render(void)
         lv_obj_clear_flag(row, LV_OBJ_FLAG_SCROLLABLE);
         lv_obj_set_style_bg_color(row, lv_color_hex(_UI_TEXT), 0);
         lv_obj_set_style_bg_opa(row, i % 2 ? 12 : 0, 0);
-        lv_obj_set_style_radius(row, 8, 0);
+        lv_obj_set_style_radius(row, SHAPE_SM, 0);
         lv_obj_set_style_border_width(row, 0, 0);
         lv_obj_set_style_pad_all(row, 0, 0);
 
@@ -463,7 +464,7 @@ static void np_fm_open(void)
     lv_obj_set_pos(s_fm_up_btn, 4, 8);
     lv_obj_set_style_bg_color(s_fm_up_btn, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(s_fm_up_btn, 24, 0);
-    lv_obj_set_style_radius(s_fm_up_btn, 8, 0);
+    lv_obj_set_style_radius(s_fm_up_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(s_fm_up_btn, 0, 0);
     lv_obj_add_event_cb(s_fm_up_btn, np_fm_up_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *up_lbl = lv_label_create(s_fm_up_btn);
@@ -487,7 +488,7 @@ static void np_fm_open(void)
     lv_obj_set_pos(close, 184, 8);
     lv_obj_set_style_bg_color(close, lv_color_hex(_UI_TEXT), 0);
     lv_obj_set_style_bg_opa(close, 24, 0);
-    lv_obj_set_style_radius(close, 8, 0);
+    lv_obj_set_style_radius(close, SHAPE_SM, 0);
     lv_obj_set_style_border_width(close, 0, 0);
     lv_obj_add_event_cb(close, np_fm_close_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *cl = lv_label_create(close);
@@ -501,7 +502,7 @@ static void np_fm_open(void)
     lv_obj_remove_style_all(s_fm_list);
     lv_obj_set_size(s_fm_list, 200, 148);
     lv_obj_set_pos(s_fm_list, 6, 40);
-    lv_obj_set_style_radius(s_fm_list, 10, 0);
+    lv_obj_set_style_radius(s_fm_list, SHAPE_MD, 0);
     lv_obj_set_style_pad_all(s_fm_list, 0, 0);
     lv_obj_set_style_border_width(s_fm_list, 0, 0);
     lv_obj_add_flag(s_fm_list, LV_OBJ_FLAG_SCROLLABLE);
@@ -515,7 +516,7 @@ static void np_fm_open(void)
     lv_obj_set_pos(s_fm_pos_btn, 28, 172);
     lv_obj_set_style_bg_color(s_fm_pos_btn, lv_color_hex(_UI_PANEL), 0);
     lv_obj_set_style_bg_opa(s_fm_pos_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(s_fm_pos_btn, 15, 0);
+    lv_obj_set_style_radius(s_fm_pos_btn, SHAPE_FULL, 0);
     lv_obj_add_event_cb(s_fm_pos_btn, np_fm_pos_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *pos_ic = lv_image_create(s_fm_pos_btn);
     lv_image_set_src(pos_ic, &cos_icon_position);
@@ -530,7 +531,7 @@ static void np_fm_open(void)
     lv_obj_set_pos(create_btn, 86, 172);
     lv_obj_set_style_bg_color(create_btn, lv_color_hex(_UI_PANEL), 0);
     lv_obj_set_style_bg_opa(create_btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(create_btn, 15, 0);
+    lv_obj_set_style_radius(create_btn, SHAPE_FULL, 0);
     lv_obj_add_event_cb(create_btn, np_fm_create_cb, LV_EVENT_CLICKED, NULL);
     lv_obj_t *create_ic = lv_image_create(create_btn);
     lv_image_set_src(create_ic, &cos_icon_create);

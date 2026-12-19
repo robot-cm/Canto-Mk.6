@@ -710,7 +710,7 @@ void cos_test_fw_page_start(const char *title)
     lv_obj_set_size(s_run_btn, lv_pct(100), 36);
     lv_obj_set_style_radius(s_run_btn, 8, 0);
     lv_obj_set_style_bg_color(s_run_btn, lv_color_hex(0x2196F3), 0);
-    lv_obj_set_style_shadow_width(s_run_btn, 6, 0);
+    lv_obj_set_style_shadow_width(s_run_btn, 0, 0);
     lv_obj_set_style_shadow_opa(s_run_btn, LV_OPA_30, 0);
     s_run_btn_label = lv_label_create(s_run_btn);
     lv_label_set_text(s_run_btn_label, LV_SYMBOL_PLAY "  Run Tests");

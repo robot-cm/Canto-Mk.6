@@ -5,13 +5,14 @@
 #include "cos_wos_transition.h"
 
 #include "cos_log.h"
+#include "cos_theme.h"
 
 #define COS_LOG_TAG "WosTrans"
 
-#define OPEN_MS   200
-#define CLOSE_MS  150
-#define SLIDE_MS  200
-#define PULL_MS   250
+#define OPEN_MS   MOTION_MEDIUM
+#define CLOSE_MS  MOTION_CONTROL
+#define SLIDE_MS  MOTION_MEDIUM
+#define PULL_MS   MOTION_MEDIUM
 
 #define EASE_OUT  lv_anim_path_ease_out
 #define EASE_IN   lv_anim_path_ease_in
@@ -48,7 +49,7 @@ void wos_transition_open(lv_obj_t *root)
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, root);
-    lv_anim_set_time(&a, OPEN_MS);
+    lv_anim_set_duration(&a, OPEN_MS);
     lv_anim_set_path_cb(&a, EASE_OUT);
     lv_anim_set_values(&a, 217, 256);
     lv_anim_set_exec_cb(&a, _anim_scale_cb);
@@ -56,7 +57,7 @@ void wos_transition_open(lv_obj_t *root)
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, root);
-    lv_anim_set_time(&a, OPEN_MS);
+    lv_anim_set_duration(&a, OPEN_MS);
     lv_anim_set_path_cb(&a, EASE_OUT);
     lv_anim_set_values(&a, LV_OPA_TRANSP, LV_OPA_COVER);
     lv_anim_set_exec_cb(&a, _anim_opa_cb);
@@ -77,7 +78,7 @@ void wos_transition_close(lv_obj_t *root, lv_anim_ready_cb_t on_done)
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, root);
-    lv_anim_set_time(&a, CLOSE_MS);
+    lv_anim_set_duration(&a, CLOSE_MS);
     lv_anim_set_path_cb(&a, EASE_IN);
     lv_anim_set_values(&a, 256, 217);
     lv_anim_set_exec_cb(&a, _anim_scale_cb);
@@ -87,7 +88,7 @@ void wos_transition_close(lv_obj_t *root, lv_anim_ready_cb_t on_done)
 
     lv_anim_init(&a);
     lv_anim_set_var(&a, root);
-    lv_anim_set_time(&a, CLOSE_MS);
+    lv_anim_set_duration(&a, CLOSE_MS);
     lv_anim_set_path_cb(&a, EASE_IN);
     lv_anim_set_values(&a, LV_OPA_COVER, LV_OPA_TRANSP);
     lv_anim_set_exec_cb(&a, _anim_opa_cb);
@@ -105,7 +106,7 @@ void wos_transition_slide(lv_obj_t *from, lv_obj_t *to, lv_dir_t dir)
         lv_anim_t a;
         lv_anim_init(&a);
         lv_anim_set_var(&a, to);
-        lv_anim_set_time(&a, SLIDE_MS);
+        lv_anim_set_duration(&a, SLIDE_MS);
         lv_anim_set_path_cb(&a, EASE_OUT);
         lv_anim_set_values(&a, sign * w, 0);
         lv_anim_set_exec_cb(&a, _anim_translate_x_cb);
@@ -116,7 +117,7 @@ void wos_transition_slide(lv_obj_t *from, lv_obj_t *to, lv_dir_t dir)
         lv_anim_t a;
         lv_anim_init(&a);
         lv_anim_set_var(&a, from);
-        lv_anim_set_time(&a, SLIDE_MS);
+        lv_anim_set_duration(&a, SLIDE_MS);
         lv_anim_set_path_cb(&a, EASE_OUT);
         lv_anim_set_values(&a, 0, -sign * w);
         lv_anim_set_exec_cb(&a, _anim_translate_x_cb);
@@ -132,7 +133,7 @@ void wos_transition_pull_down(lv_obj_t *panel)
     lv_anim_t a;
     lv_anim_init(&a);
     lv_anim_set_var(&a, panel);
-    lv_anim_set_time(&a, PULL_MS);
+    lv_anim_set_duration(&a, PULL_MS);
     lv_anim_set_path_cb(&a, EASE_OUT);
     lv_anim_set_values(&a, -240, 0);
     lv_anim_set_exec_cb(&a, _anim_translate_y_cb);

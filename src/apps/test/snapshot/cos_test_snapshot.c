@@ -202,7 +202,7 @@ static lv_obj_t *_create_realistic_component(lv_obj_t *parent)
         lv_obj_set_pos(btn, (COS_DISPLAY_WIDTH - btn_w) / 2, start_y + i * (btn_h + gap));
         lv_obj_set_style_bg_color(btn, lv_color_hex((i == 0) ? 0x0F3460 : (i == 1) ? 0x16213E : 0x533483), 0);
         lv_obj_set_style_radius(btn, 12, 0);
-        lv_obj_set_style_shadow_width(btn, 8, 0);
+        lv_obj_set_style_shadow_width(btn, 0, 0);
         lv_obj_set_style_shadow_opa(btn, LV_OPA_30, 0);
         lv_obj_set_style_border_width(btn, 0, 0);
 

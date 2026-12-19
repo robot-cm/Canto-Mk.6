@@ -23,6 +23,7 @@
 #include "cos_service_storage.h"
 #include "cos_storage_paths.h"
 #include "lvgl.h"
+#include "cos_theme.h"
 #include "ui/system/cos_round_clip.h" /* cos_round_clip() */
 
 /* ------------------------------------------------------------------ */
@@ -149,7 +150,7 @@ static void _files_build_list(void)
     {
         lv_obj_t *e = lv_label_create(s_fctx.content);
         lv_label_set_text(e, "(empty)");
-        lv_obj_set_style_text_color(e, lv_color_hex(0x9AA4B2), 0);
+        lv_obj_set_style_text_color(e, lv_color_hex(0xC0C6D5), 0);   /* C_ON_SURFACE_VARIANT */
         lv_obj_align(e, LV_ALIGN_TOP_MID, 0, 10);
         return;
     }
@@ -161,8 +162,8 @@ static void _files_build_list(void)
         lv_obj_t *row = lv_button_create(s_fctx.content);
         lv_obj_set_size(row, 210, 30);
         lv_obj_set_pos(row, 7, 4 + i * 34);
-        lv_obj_set_style_bg_color(row, lv_color_hex(0x1F2937), 0);
-        lv_obj_set_style_radius(row, 6, 0);
+        lv_obj_set_style_bg_color(row, lv_color_hex(0x1D2025), 0);   /* C_SURFACE_CONTAINER */
+        lv_obj_set_style_radius(row, SHAPE_SM, 0);
         lv_obj_set_style_bg_opa(row, LV_OPA_COVER, 0);
 
         /* type indicator dot: blue = directory, grey = file */
@@ -170,7 +171,7 @@ static void _files_build_list(void)
         lv_obj_remove_style_all(dot);
         lv_obj_set_size(dot, 8, 8);
         lv_obj_set_style_radius(dot, LV_RADIUS_CIRCLE, 0);
-        lv_obj_set_style_bg_color(dot, is_dir ? lv_color_hex(0x2F80ED) : lv_color_hex(0x9AA4B2), 0);
+        lv_obj_set_style_bg_color(dot, is_dir ? lv_color_hex(0xAAC7FF) : lv_color_hex(0xC0C6D5), 0);
         lv_obj_set_style_bg_opa(dot, LV_OPA_COVER, 0);
         lv_obj_align(dot, LV_ALIGN_LEFT_MID, 8, 0);
 
@@ -307,7 +308,7 @@ static void _files_on_enter(cos_activity_t *activity)
     lv_obj_t *up = lv_button_create(view);
     lv_obj_set_size(up, 40, 28);
     lv_obj_align(up, LV_ALIGN_TOP_LEFT, 8, 14);
-    lv_obj_set_style_bg_color(up, lv_color_hex(0x374151), 0);
+    lv_obj_set_style_bg_color(up, lv_color_hex(0x282A30), 0);   /* C_SURFACE_CONTAINER_HIGH */
     lv_obj_t *ul = lv_label_create(up);
     lv_label_set_text(ul, "Up");
     lv_obj_set_style_text_font(ul, &lv_font_montserrat_14, 0);
@@ -318,7 +319,7 @@ static void _files_on_enter(cos_activity_t *activity)
     lv_obj_t *exit = lv_button_create(view);
     lv_obj_set_size(exit, 44, 28);
     lv_obj_align(exit, LV_ALIGN_TOP_RIGHT, -8, 14);
-    lv_obj_set_style_bg_color(exit, lv_color_hex(0x2F80ED), 0);
+    lv_obj_set_style_bg_color(exit, lv_color_hex(0xAAC7FF), 0);   /* C_PRIMARY */
     lv_obj_t *el = lv_label_create(exit);
     lv_label_set_text(el, "Exit");
     lv_obj_set_style_text_font(el, &lv_font_montserrat_14, 0);
@@ -329,7 +330,7 @@ static void _files_on_enter(cos_activity_t *activity)
     lv_obj_t *vb = lv_button_create(view);
     lv_obj_set_size(vb, 44, 28);
     lv_obj_align(vb, LV_ALIGN_TOP_RIGHT, -8, 14);
-    lv_obj_set_style_bg_color(vb, lv_color_hex(0x2F80ED), 0);
+    lv_obj_set_style_bg_color(vb, lv_color_hex(0xAAC7FF), 0);   /* C_PRIMARY */
     lv_obj_t *vl = lv_label_create(vb);
     lv_label_set_text(vl, "Back");
     lv_obj_set_style_text_font(vl, &lv_font_montserrat_14, 0);

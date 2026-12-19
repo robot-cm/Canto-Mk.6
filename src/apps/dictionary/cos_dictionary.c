@@ -584,13 +584,13 @@ static bool _fuzzy_open(dict_fuzzy_t *fz, const char *query, char *first_word,
 /* ---------------------------------------------------------------- */
 /* UI (album style)                                                  */
 /* ---------------------------------------------------------------- */
-#define _UI_BG        0x12121A
-#define _UI_BTN_BG    0x1E1E2E
-#define _UI_CAPSULE   0x34343F   /* bottom action capsule (light grey) */
-#define _UI_PANEL     0x1A1A24
-#define _UI_TEXT      0xFFFFFF
-#define _UI_DIM       0x8A8AA0
-#define _UI_ACCENT    0x6FA8FF
+#define _UI_BG        0x111319   /* C_SURFACE */
+#define _UI_BTN_BG    0x191C21   /* C_SURFACE_CONTAINER_LOW */
+#define _UI_CAPSULE   0x282A30   /* C_SURFACE_CONTAINER_HIGH */
+#define _UI_PANEL     0x1D2025   /* C_SURFACE_CONTAINER */
+#define _UI_TEXT      0xDFE2EA   /* C_ON_SURFACE */
+#define _UI_DIM       0xC0C6D5   /* C_ON_SURFACE_VARIANT */
+#define _UI_ACCENT    0xAAC7FF   /* C_PRIMARY */
 
 #define DICT_HIST_DIR  "/sdcard/history/ecdict"
 #define DICT_HIST_FILE "/sdcard/history/ecdict/history.txt"
@@ -656,7 +656,7 @@ static void _anim_ta(int to, uint32_t time, lv_anim_path_cb_t path,
     lv_anim_init(&a);
     lv_anim_set_var(&a, s_ta);
     lv_anim_set_values(&a, 0, to);
-    lv_anim_set_time(&a, time);
+    lv_anim_set_duration(&a, time);
     lv_anim_set_path_cb(&a, path);
     lv_anim_set_exec_cb(&a, _ta_anim_exec);
     if (ready) lv_anim_set_ready_cb(&a, ready);
@@ -893,7 +893,7 @@ static void _fuzzy_add_row(const char *word, const char *trans, int *y)
     lv_obj_set_pos(row, DICT_ROW_X, *y);
     lv_obj_set_style_bg_color(row, lv_color_hex(_UI_PANEL), 0);
     lv_obj_set_style_bg_opa(row, LV_OPA_50, 0);
-    lv_obj_set_style_radius(row, 8, 0);
+    lv_obj_set_style_radius(row, SHAPE_SM, 0);
     lv_obj_set_style_border_width(row, 0, 0);
     /* 行本身不拦截点击 → 列表滑动顺畅; 只有右箭头可展开详情 */
 
@@ -1152,7 +1152,7 @@ static void _build_ui(cos_activity_t *act)
     lv_obj_set_size(s_scroll, DICT_SCROLL_W, DICT_SCROLL_H);
     lv_obj_set_pos(s_scroll, DICT_SCROLL_X, DICT_SCROLL_Y);
     lv_obj_set_style_bg_opa(s_scroll, LV_OPA_0, 0);
-    lv_obj_set_style_radius(s_scroll, 10, 0);
+    lv_obj_set_style_radius(s_scroll, SHAPE_MD, 0);
     lv_obj_set_scroll_dir(s_scroll, LV_DIR_VER);
     lv_obj_set_scrollbar_mode(s_scroll, LV_SCROLLBAR_MODE_AUTO);
     lv_obj_add_event_cb(s_scroll, _fuzzy_scroll_cb, LV_EVENT_SCROLL_END, NULL);

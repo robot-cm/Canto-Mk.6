@@ -811,7 +811,7 @@ static lv_obj_t *_flash_light_create_bottom_btn(lv_obj_t *parent, const char *te
     lv_obj_set_size(btn, 64, 36); /* 64 宽:容纳 "Palette" 7 字母(56 宽会溢出) */
     lv_obj_set_style_bg_color(btn, lv_color_black(), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_50, 0);
-    lv_obj_set_style_radius(btn, 18, 0);
+    lv_obj_set_style_radius(btn, SHAPE_FULL, 0);
     lv_obj_set_style_border_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_t *lbl = lv_label_create(btn);

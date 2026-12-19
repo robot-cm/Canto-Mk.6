@@ -502,20 +502,13 @@ var tickTimer = new lv.timer(function () {
 }, 250, null);
 tickTimer.setRepeatCount(-1);
 
-/* brief blink of the just-finished row's time (light touch) */
+/* M3 motion: blink animation removed; keep row at resting opacity */
 function flashDone(doneId) {
     var start = page * 3;
     for (var j = 0; j < rowRefs.length; j++) {
         var idx = start + j;
         if (idx < tasks.length && tasks[idx].id === doneId) {
-            (function (r) {
-                var a = new lv.anim();
-                a.init(); a.setVar(r.timeLbl);
-                a.setValues(255, 70); a.setDuration(150); a.setPlaybackTime(150); a.setRepeatCount(5);
-                a.setCustomExecCb(function (an, v) {
-                    try { r.timeLbl.setStyleTextOpa(Math.round(v), 0); } catch (e) {}
-                });
-            })(rowRefs[j]);
+            try { rowRefs[j].timeLbl.setStyleTextOpa(255, 0); } catch (e) {}
             break;
         }
     }

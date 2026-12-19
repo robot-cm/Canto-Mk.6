@@ -124,7 +124,7 @@ static lv_obj_t *_rkb_make_key_at(lv_obj_t *area, int x, int y, int w, int h,
     lv_obj_set_size(btn, w, h);
     lv_obj_set_style_bg_color(btn, lv_color_hex(0x2A2F38), 0);
     lv_obj_set_style_bg_opa(btn, LV_OPA_COVER, 0);
-    lv_obj_set_style_radius(btn, 6, 0);
+    lv_obj_set_style_radius(btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(btn, 0, 0);
     lv_obj_set_style_pad_all(btn, 0, 0);
     lv_obj_set_style_text_color(btn, lv_color_white(), 0);
@@ -374,7 +374,7 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     lv_obj_set_pos(ctx->page_btn, _PAGE_BTN_X, _PAGE_BTN_Y);
     lv_obj_set_size(ctx->page_btn, _PAGE_BTN_W, _PAGE_BTN_H);
     lv_obj_set_style_bg_color(ctx->page_btn, lv_color_hex(0x2A2F38), 0);
-    lv_obj_set_style_radius(ctx->page_btn, 8, 0);
+    lv_obj_set_style_radius(ctx->page_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(ctx->page_btn, 0, 0);
     lv_obj_set_style_pad_all(ctx->page_btn, 0, 0);
     lv_obj_set_style_text_color(ctx->page_btn, lv_color_white(), 0);
@@ -389,7 +389,7 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     lv_obj_set_pos(ok_btn, _OK_BTN_X, _PAGE_BTN_Y);
     lv_obj_set_size(ok_btn, _OK_BTN_W, _OK_BTN_H);
     lv_obj_set_style_bg_color(ok_btn, lv_color_hex(0x2A2F38), 0);
-    lv_obj_set_style_radius(ok_btn, 8, 0);
+    lv_obj_set_style_radius(ok_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(ok_btn, 0, 0);
     lv_obj_set_style_pad_all(ok_btn, 0, 0);
     lv_obj_set_style_text_color(ok_btn, lv_color_white(), 0);
@@ -404,7 +404,7 @@ lv_obj_t *cos_round_keyboard_create(lv_obj_t *parent)
     lv_obj_set_pos(ctx->mode_btn, _MODE_X, _MODE_Y);
     lv_obj_set_size(ctx->mode_btn, _MODE_W, _MODE_H);
     lv_obj_set_style_bg_color(ctx->mode_btn, lv_color_hex(0x2A2F38), 0);
-    lv_obj_set_style_radius(ctx->mode_btn, 6, 0);
+    lv_obj_set_style_radius(ctx->mode_btn, SHAPE_SM, 0);
     lv_obj_set_style_border_width(ctx->mode_btn, 0, 0);
     lv_obj_set_style_pad_all(ctx->mode_btn, 0, 0);
     lv_obj_set_style_text_color(ctx->mode_btn, lv_color_white(), 0);

@@ -329,7 +329,7 @@ void cos_init(void)
     cos_service_beast_mode_init();
     /* 内置 C 字体:编译进 Flash(XIP),不会失败,无需兜底卡死 */
     lv_font_t *default_font = cos_font_init();
-    cos_theme_set(lv_palette_main(LV_PALETTE_BLUE), lv_palette_main(LV_PALETTE_RED), default_font);
+    cos_theme_set(C_PRIMARY, C_SECONDARY, default_font);
     cos_app_init();
     cos_watchface_init();
     /* Plugin Manager: scan the SD card and register any new .eapk/.ewpk

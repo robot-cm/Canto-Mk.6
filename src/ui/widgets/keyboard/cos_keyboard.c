@@ -6,6 +6,7 @@
 #include "cos_keyboard.h"
 
 #include <string.h>
+#include "cos_theme.h"
 #include "services/ime/cos_pinyin.h"
 
 /* Key string constants --------------------------------------*/
@@ -150,7 +151,7 @@ lv_obj_t *cos_keyboard_create(lv_obj_t *parent)
     lv_obj_align(kb, LV_ALIGN_BOTTOM_MID, 0, -4);
     lv_obj_set_flex_flow(kb, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(kb, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_radius(kb, 8, 0);
+    lv_obj_set_style_radius(kb, SHAPE_SM, 0);
     lv_obj_set_style_bg_opa(kb, LV_OPA_90, 0);
     lv_obj_set_user_data(kb, c);
 

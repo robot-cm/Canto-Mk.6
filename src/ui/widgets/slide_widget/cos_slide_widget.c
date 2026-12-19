@@ -424,7 +424,7 @@ static void _touch_obj_released_cb(lv_event_t *e)
         lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)_moving_set_x);
     }
 
-    lv_anim_set_time(&a, _SLIDE_ANIM_DURATION);
+    lv_anim_set_duration(&a, _SLIDE_ANIM_DURATION);
     lv_anim_set_user_data(&a, sw);
     lv_anim_set_completed_cb(&a, _slide_widget_anim_completed_cb);
     lv_anim_start(&a);
@@ -642,7 +642,7 @@ void cos_slide_widget_move(cos_slide_widget_t *sw, lv_coord_t start, lv_coord_t 
         lv_anim_set_exec_cb(&a, (lv_anim_exec_xcb_t)_moving_set_x);
     }
 
-    lv_anim_set_time(&a, duration);
+    lv_anim_set_duration(&a, duration);
     lv_anim_set_user_data(&a, sw);
     lv_anim_set_completed_cb(&a, _slide_widget_anim_completed_cb);
     lv_anim_start(&a);

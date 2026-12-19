@@ -241,7 +241,7 @@ static void _build_input(eqsolver_ctx_t *ctx)
     lv_obj_set_size(list, 200, 100);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_opa(list, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_radius(list, 10, 0);
+    lv_obj_set_style_radius(list, SHAPE_MD, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);
@@ -295,7 +295,7 @@ static void _build_result(eqsolver_ctx_t *ctx)
     lv_obj_set_size(list, 200, 100);
     lv_obj_set_style_bg_opa(list, LV_OPA_TRANSP, 0);
     lv_obj_set_style_border_opa(list, LV_OPA_TRANSP, 0);
-    lv_obj_set_style_radius(list, 10, 0);
+    lv_obj_set_style_radius(list, SHAPE_MD, 0);
     lv_obj_set_flex_flow(list, LV_FLEX_FLOW_COLUMN);
     lv_obj_set_flex_align(list, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_START);
     lv_obj_set_scroll_dir(list, LV_DIR_VER);

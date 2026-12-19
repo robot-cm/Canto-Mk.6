@@ -22,6 +22,7 @@
 #include "lvgl.h"
 #include "cos_activity.h"
 #include "cos_font.h"
+#include "cos_theme.h"
 #include "cos_fs_port.h"
 #include "cos_log.h"
 #include "cos_mem.h"
@@ -37,11 +38,11 @@
 #define CAL_ROWS 2
 #define CAL_CELLS (CAL_COLS * CAL_ROWS)
 
-#define CAL_BG 0x0E0E14
-#define CAL_PANEL 0x16161E
-#define CAL_WHITE 0xFFFFFF
-#define CAL_GREY 0x8A8F98
-#define CAL_ACCENT 0x4A90D9
+#define CAL_BG 0x111319      /* C_SURFACE */
+#define CAL_PANEL 0x1D2025   /* C_SURFACE_CONTAINER */
+#define CAL_WHITE 0xDFE2EA   /* C_ON_SURFACE */
+#define CAL_GREY 0xC0C6D5    /* C_ON_SURFACE_VARIANT */
+#define CAL_ACCENT 0xAAC7FF  /* C_PRIMARY */
 
 #define CAL_COL_W 26
 #define CAL_COL_GAP 1
@@ -891,7 +892,7 @@ static lv_obj_t *make_pill(lv_obj_t *parent, int x, int y, int w, int h, int bg_
     lv_obj_t *b = lv_button_create(parent);
     lv_obj_set_size(b, w, h);
     lv_obj_set_pos(b, x, y);
-    lv_obj_set_style_radius(b, 10, 0);
+    lv_obj_set_style_radius(b, SHAPE_MD, 0);
     lv_obj_set_style_bg_opa(b, bg_opa, 0);
     lv_obj_set_style_bg_color(b, lv_color_hex(bg_color), 0);
     lv_obj_set_style_pad_all(b, 0, 0);
@@ -984,7 +985,7 @@ static void build_ui(cos_activity_t *act)
             lv_obj_set_size(b, CAL_COL_W, CAL_ROW_H);
             lv_obj_set_pos(b, CAL_GRID_X + c * (CAL_COL_W + CAL_COL_GAP),
                            CAL_GRID_Y + r * (CAL_ROW_H + CAL_ROW_GAP));
-            lv_obj_set_style_radius(b, 8, 0);
+            lv_obj_set_style_radius(b, SHAPE_SM, 0);
             lv_obj_set_style_bg_opa(b, 0, 0);
             lv_obj_set_style_bg_color(b, lv_color_hex(CAL_ACCENT), 0);
             lv_obj_set_style_pad_all(b, 0, 0);
@@ -1022,7 +1023,7 @@ static void build_ui(cos_activity_t *act)
     lv_obj_set_pos(s_fest_box, 12, 200);
     lv_obj_set_style_bg_opa(s_fest_box, 8, 0);
     lv_obj_set_style_bg_color(s_fest_box, lv_color_hex(CAL_WHITE), 0);
-    lv_obj_set_style_radius(s_fest_box, 8, 0);
+    lv_obj_set_style_radius(s_fest_box, SHAPE_SM, 0);
     lv_obj_set_style_pad_all(s_fest_box, 0, 0);
     lv_obj_set_style_border_width(s_fest_box, 0, 0);
     lv_obj_remove_flag(s_fest_box, LV_OBJ_FLAG_SCROLLABLE);
