@@ -39,7 +39,7 @@
 - **插件管理 (plugin)**：扫描 SD 卡 `.eapk/.ewpk` 并注册安装（幂等）；入口恒为 `main.js`
 - **日志 (log)**：基于监听器的多级日志分发，支持彩色输出与串口监听
 - **Launcher**：`cos_launcher_v1` + `cos_arclist` 圆形弧形 App 网格
-- **Watchface**：内置表盘 + JS 表盘（`cos_watchface_builtin` / `cos_watchface_js`）
+- **Watchface**：内置表盘（支持 `/sdcard/watchface` 图片包轮播，双击表盘切换）+ JS 表盘（`cos_watchface_builtin` / `cos_watchface_js`）
 - **Material 3 主题与动效**：统一设计 token、表冠可见焦点、轻量状态动效；液体玻璃保留轻量边框方案（无阴影/模糊）
 
 ## 内置 App
@@ -56,6 +56,7 @@
 | **Dictionary** | 词典：ECDICT `.dat` 随机访问查词，圆形键盘输入、结果列表、查词历史 |
 | **Notepad** | 记事本：FM 优先的 `.txt/.md` 编辑，每 3 秒自动保存 |
 | **Calendar** | 日历：两周网格 + 节日查询（`festival.json`），可年月选择 |
+| **Wallpaper** | 表盘壁纸包管理：列出 `/sdcard/watchface` 图片包文件夹，右侧「+」选用/取消轮播包（不预览图片） |
 | **EqSolver** | 方程求解器：输入方程 → 内置求解器 → 结果页，复用圆形键盘 |
 | **ProfMonitor** | 性能监视器：CPU0/CPU1/SRAM/PSRAM 占用百分比 + 曲线，仅前台采样（条件编译） |
 | **Spotify** | 音乐播放器：USB 耳机（UAC）探测 + SD 文件树 + 解码播放 + 歌词 + 音量/速度弧（条件编译） |
@@ -271,6 +272,7 @@ cmake --build simulator/build --target alarm_eapk -j 8
 simulator/build/fs/
 ├── sdcard/                 # 真机 SD 卡
 │   ├── apps/               #   .eapk 插件（构建时自动布防内置 App）
+│   ├── watchface/          #   表盘图片包（每文件夹一个包：manifest.json + 1:1 图片）
 │   ├── album/ 、history/ …  #   相册 / 历史 / 词典等运行数据
 └── .sys/                   # 系统分区
     ├── app/apps/<id>/      #   已安装 App（manifest.json / main.js / icon.bin）
@@ -279,7 +281,7 @@ simulator/build/fs/
     └── wf/faces            #   表盘
 ```
 
-把真机 SD 卡内容拷进 `fs/sdcard/` 即可加载相册、词典（`ecdict.dat`）、`.eapk` 等数据；示例数据目录结构参考 `examples-sdcard/`。
+把真机 SD 卡内容拷进 `fs/sdcard/` 即可加载相册、词典（`ecdict.dat`）、`.eapk` 等数据；表盘图片包可用 `scripts/watchface_pack.py` 生成到 `sdcard/watchface/<pack>/`；示例数据目录结构参考 `examples-sdcard/`。
 
 ### 7. headless 自检（无需桌面）
 
@@ -332,6 +334,17 @@ SDL_VIDEODRIVER=dummy ./cantomk6os_sim --<flag>        # Ubuntu
 更深入的细节（运行时行为、已知限制）见 [simulator/README.md](simulator/README.md) 与 [BUILD.md](BUILD.md)。
 
 ## 更新日志
+
+### 20261220
+
+**表盘图片轮播 + Wallpaper App**
+
+- 内置表盘支持 SD 卡图片轮播：读取 `/sdcard/watchface/<pack>/manifest.json`（`images` 数组；缺省时回退扫描文件夹内图片），背景图按 1:1 cover 铺满 240×240 圆屏；双击表盘切换到下一张；SD 卡不可用/未选择/读取失败时安全隐藏背景，不崩溃。
+- 表盘文字保留 `DD:HH:MM` 与「星期 · 节日」两行，均改为纯白 `0xFFFFFF` 增强对比度；新增配置键 `watchface_pack` 记录选中的图片包。
+- 新增离线图片包脚本 `scripts/watchface_pack.py`：图片居中裁剪为 1:1、缩放到 240×240、压缩为调色板 PNG（默认 256 色 + optimize）并生成 `manifest.json`，降低存储与解码内存占用。
+- 新增原生 C App **Wallpaper**（`com.cantomk6.wallpaper`）：仿 Notepad 风格列出 `/sdcard/watchface` 下所有图片包文件夹，右侧「+」按钮选用/取消选用轮播包（写入 `watchface_pack`），不预览图片内容；空态/SD 不可用安全降级。
+- 图标由 `resources/images/icon/wallpaper.png` 转换为 `resources/images/icon/cos_icon_wallpaper.c`（36×36 ARGB8888）并编入固件。
+- 验证：模拟器构建通过，`ui_framework` 54/0、`launcher` 40/0、`watchface_gesture` 3/0、`home_gesture_sim` 3/0；带真实图片包冒烟测试确认加载 `/sdcard/watchface/pack1/img_001.png` 正常。
 
 ### 20261219
 

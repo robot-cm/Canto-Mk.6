@@ -53,6 +53,7 @@ enum
     COS_NATIVE_APP_EQSOLVER,
     COS_NATIVE_APP_NOTEPAD,
     COS_NATIVE_APP_CALENDAR,
+    COS_NATIVE_APP_WALLPAPER,
 /* New native C apps can be added here */
     COS_NATIVE_APP_LAST
 };

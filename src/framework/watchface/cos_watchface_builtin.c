@@ -8,6 +8,7 @@
 /* Includes ---------------------------------------------------*/
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 #include "lvgl.h"
 #define COS_LOG_TAG "WFBuiltin"
 #include "cos_log.h"
@@ -25,6 +26,9 @@
 #include "cos_power_off_page.h" /* up-swipe: power-off page (hardware deep sleep) */
 #include "cos_service_power_save.h" /* 省电模式:手势/轮播收敛 */
 #include "cos_calendar.h"  /* cos_calendar_festival_name(): 节日名称查询 */
+#include "cos_service_storage.h" /* /sdcard/watchface 图片包读取 */
+#include "cos_service_config.h"  /* COS_CONFIG_KEY_WATCHFACE_PACK_STR */
+#include "cJSON.h"
 
 /* 表盘字体:主时间用 40px 大号,辅助信息用 16px 小号。均为内置 JBM 等宽字体,
  * 无中文 fallback 需求(星期/节日走英文或 latin 子集)。 */
@@ -53,6 +57,7 @@ static void _builtin_long_pressed_cb(lv_event_t *e);
 static void _builtin_pressed_cb(lv_event_t *e);
 static void _builtin_released_cb(lv_event_t *e);
 static void _builtin_gesture_cb(lv_event_t *e);
+static void _builtin_double_click_cb(lv_event_t *e);
 static void _builtin_swipe_navigate(lv_coord_t dx, lv_coord_t dy);
 
 /* Press anchor for the home-gesture catcher. We deliberately use
@@ -83,9 +88,27 @@ static int _builtin_last_date = -1;
  * 主时间略上、辅助行略下,组成视觉整体 */
 #define BUILTIN_TIME_FONT     40   /* 主时间大号字体 */
 #define BUILTIN_TIME_Y        -12  /* 主时间相对屏幕中心的垂直偏移 */
-#define BUILTIN_SUB_FONT      16   /* 辅助行小号字体 */
+#define BUILTIN_SUB_FONT      13   /* 辅助行小号字体: jbm_13 + 全字库 han_sans_13(避免回退到 22px 中文) */
 #define BUILTIN_SUB_Y         36   /* 辅助行相对屏幕中心的垂直偏移 */
 #define BUILTIN_SUB_MAX_W     200  /* 辅助行最大宽度(超出走长文本裁剪) */
+
+/* ── 表盘图片轮播 ────────────────────────────────────────────
+ * /sdcard/watchface/<pack>/ 为一个图片包,内含 manifest.json 与 1:1 图片。
+ * 选中的包名持久化在配置键 watchface_pack 中(由 Wallpaper App 写入)。
+ * 双击表盘切换到下一张;SD 卡不可用或无有效图片时不显示背景图,不崩溃。 */
+#define WF_PACK_DIR            "/sdcard/watchface"
+#define WF_PACK_MANIFEST       "manifest.json"
+#define WF_PACK_MAX_IMAGES     32
+
+static lv_obj_t *_wf_bg_img = NULL;
+static char **_wf_paths = NULL;      /* 当前包内图片完整路径(堆分配) */
+static int _wf_count = 0;
+static int _wf_index = 0;
+static char _wf_shown_path[COS_FS_PATH_MAX]; /* 当前已显示图片路径(用于释放旧缓存) */
+
+static void _wf_free_pack(void);
+static void _wf_show_current(void);
+static void _wf_load_pack(void);
 
 cos_watchface_instance_t *cos_watchface_builtin_create(void)
 {
@@ -134,19 +157,28 @@ static void _builtin_on_enter(cos_activity_t *activity)
         return;
     }
 
-    /* 主时间:DD:HH:MM,大号字体,视觉焦点 */
+    /* 背景轮播图:置于最底层,标签之后创建以覆盖其上;初始隐藏 */
+    _wf_bg_img = lv_image_create(view);
+    lv_obj_remove_flag(_wf_bg_img, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_size(_wf_bg_img, 240, 240);
+    lv_obj_center(_wf_bg_img);
+    lv_image_set_inner_align(_wf_bg_img, LV_IMAGE_ALIGN_CENTER);
+    lv_obj_add_flag(_wf_bg_img, LV_OBJ_FLAG_HIDDEN);
+    _wf_shown_path[0] = '\0';
+
+    /* 主时间:DD:HH:MM,大号字体,视觉焦点(纯白增强对比) */
     lv_obj_t *time_label = lv_label_create(view);
     lv_label_set_text(time_label, "00:00:00");
     lv_obj_set_style_text_color(time_label, lv_color_hex(0xFFFFFF), 0);
     cos_label_set_font_size(time_label, (cos_font_size_t)BUILTIN_TIME_FONT);
     lv_obj_align(time_label, LV_ALIGN_CENTER, 0, BUILTIN_TIME_Y);
 
-    /* 辅助行:星期缩写 + 节日,小号字体,低对比度 */
+    /* 辅助行:星期缩写 + 节日,小号字体,纯白增强对比 */
     lv_obj_t *sub_label = lv_label_create(view);
     lv_label_set_long_mode(sub_label, LV_LABEL_LONG_DOT);
     lv_obj_set_width(sub_label, BUILTIN_SUB_MAX_W);
     lv_obj_set_style_text_align(sub_label, LV_TEXT_ALIGN_CENTER, 0);
-    lv_obj_set_style_text_color(sub_label, lv_color_hex(0xC0C6D5), 0); /* C_ON_SURFACE_VARIANT */
+    lv_obj_set_style_text_color(sub_label, lv_color_hex(0xFFFFFF), 0);
     cos_label_set_font_size(sub_label, (cos_font_size_t)BUILTIN_SUB_FONT);
     lv_obj_align(sub_label, LV_ALIGN_CENTER, 0, BUILTIN_SUB_Y);
     lv_label_set_text(sub_label, "--");
@@ -193,7 +225,12 @@ static void _builtin_on_enter(cos_activity_t *activity)
      * even when the RELEASED point lands on a different object (e.g. the
      * left-edge touch strip at the end of a left swipe). */
     lv_obj_add_event_cb(home, _builtin_gesture_cb, LV_EVENT_GESTURE, NULL);
+    /* 双击表盘:切换到下一张背景图 */
+    lv_obj_add_event_cb(home, _builtin_double_click_cb, LV_EVENT_DOUBLE_CLICKED, NULL);
     self->data.builtin.home_gesture_catcher = home;
+
+    /* 加载选中的图片包(SD 卡不可用/未选择时不显示背景) */
+    _wf_load_pack();
 
     cos_msg_list_show();
     /* Control center starts CLOSED by default so the 'C' hotkey (and the
@@ -229,6 +266,9 @@ static void _builtin_on_resume(cos_activity_t *activity)
         lv_timer_resume(self->data.builtin.time_update_timer);
     }
 
+    /* 返回表盘时重新读取图片包选择(可能在 Wallpaper App 中改过) */
+    _wf_load_pack();
+
     cos_msg_list_show();
     /* Keep the control center CLOSED when returning to the watchface, so the
      * 'C' hotkey remains a consistent one-key open (see _builtin_on_enter). */
@@ -238,6 +278,194 @@ static void _builtin_on_resume(cos_activity_t *activity)
 static void _builtin_on_destroy(cos_activity_t *activity)
 {
     COS_LOG_I("Builtin watchface: destroy");
+    _wf_free_pack();
+    _wf_bg_img = NULL;
+}
+
+/* ── 图片包加载与轮播 ──────────────────────────────────────── */
+
+static bool _wf_is_image_name(const char *name)
+{
+    const char *dot = strrchr(name, '.');
+    if (!dot)
+        return false;
+    return strcasecmp(dot, ".png") == 0 || strcasecmp(dot, ".jpg") == 0 ||
+           strcasecmp(dot, ".jpeg") == 0 || strcasecmp(dot, ".bmp") == 0;
+}
+
+static int _wf_path_cmp(const void *a, const void *b)
+{
+    const char *pa = *(const char *const *)a;
+    const char *pb = *(const char *const *)b;
+    return strcasecmp(pa, pb);
+}
+
+static bool _wf_append_path(char **arr, int *count, const char *dir, const char *name)
+{
+    if (!arr || !count || *count >= WF_PACK_MAX_IMAGES)
+        return false;
+    char full[COS_FS_PATH_MAX];
+    int n = snprintf(full, sizeof(full), "%s/%s", dir, name);
+    if (n <= 0 || (size_t)n >= sizeof(full))
+        return false;
+    if (!cos_storage_is_file(full))
+        return false;
+    char *dup = cos_strdup(full);
+    if (!dup)
+        return false;
+    arr[*count] = dup;
+    (*count)++;
+    return true;
+}
+
+static void _wf_free_pack(void)
+{
+    if (_wf_paths)
+    {
+        for (int i = 0; i < _wf_count; i++)
+        {
+            if (_wf_paths[i])
+                cos_free(_wf_paths[i]);
+        }
+        cos_free(_wf_paths);
+        _wf_paths = NULL;
+    }
+    _wf_count = 0;
+    _wf_index = 0;
+
+    if (_wf_bg_img && lv_obj_is_valid(_wf_bg_img))
+    {
+        lv_image_set_src(_wf_bg_img, NULL);
+        lv_obj_add_flag(_wf_bg_img, LV_OBJ_FLAG_HIDDEN);
+    }
+    if (_wf_shown_path[0])
+    {
+        lv_image_cache_drop(_wf_shown_path);
+        _wf_shown_path[0] = '\0';
+    }
+}
+
+static void _wf_show_current(void)
+{
+    if (!_wf_bg_img || !lv_obj_is_valid(_wf_bg_img) || _wf_count <= 0)
+        return;
+    if (_wf_index < 0 || _wf_index >= _wf_count)
+        _wf_index = 0;
+
+    const char *path = _wf_paths[_wf_index];
+    lv_image_header_t hdr;
+    if (!path || lv_image_decoder_get_info(path, &hdr) != LV_RESULT_OK ||
+        hdr.w == 0 || hdr.h == 0)
+    {
+        lv_image_set_src(_wf_bg_img, NULL);
+        lv_obj_add_flag(_wf_bg_img, LV_OBJ_FLAG_HIDDEN);
+        return;
+    }
+
+    /* 先切换图像(释放旧图引用),再 drop 上一张的解码缓存,避免多张图叠加占用内存 */
+    char old_shown[COS_FS_PATH_MAX];
+    snprintf(old_shown, sizeof(old_shown), "%s", _wf_shown_path);
+
+    lv_image_set_src(_wf_bg_img, path);
+    if (old_shown[0] && strcmp(old_shown, path) != 0)
+        lv_image_cache_drop(old_shown);
+    lv_image_set_inner_align(_wf_bg_img, LV_IMAGE_ALIGN_CENTER);
+
+    /* 1:1 图片铺满 240x240 圆屏(cover),等比缩放 */
+    int32_t sx = (240 * 256) / (int32_t)hdr.w;
+    int32_t sy = (240 * 256) / (int32_t)hdr.h;
+    int32_t s = (sx > sy) ? sx : sy;
+    if (s < 1)
+        s = 1;
+    if (s > 1024)
+        s = 1024;
+    lv_image_set_scale(_wf_bg_img, (uint32_t)s);
+    lv_obj_remove_flag(_wf_bg_img, LV_OBJ_FLAG_HIDDEN);
+
+    COS_LOG_D("carousel: show %d/%d %s", _wf_index + 1, _wf_count, path);
+    snprintf(_wf_shown_path, sizeof(_wf_shown_path), "%s", path);
+}
+
+static void _wf_load_pack(void)
+{
+    _wf_free_pack();
+
+    if (!_wf_bg_img || !lv_obj_is_valid(_wf_bg_img))
+        return;
+
+    /* SD 卡不可用 / 未选择图片包: 不展示背景,保持纯文字表盘 */
+    char *sel = cos_config_get_string(COS_CONFIG_KEY_WATCHFACE_PACK_STR, "");
+    if (!sel || sel[0] == '\0')
+    {
+        if (sel)
+            cos_free(sel);
+        return;
+    }
+
+    char pack_dir[COS_FS_PATH_MAX];
+    int pn = snprintf(pack_dir, sizeof(pack_dir), "%s/%s", WF_PACK_DIR, sel);
+    cos_free(sel);
+    if (pn <= 0 || (size_t)pn >= sizeof(pack_dir) || !cos_storage_is_dir(pack_dir))
+        return;
+
+    _wf_paths = (char **)cos_malloc_zeroed(sizeof(char *) * WF_PACK_MAX_IMAGES);
+    if (!_wf_paths)
+        return;
+
+    /* 1) manifest.json 中的 images 数组(按清单顺序) */
+    char mpath[COS_FS_PATH_MAX];
+    snprintf(mpath, sizeof(mpath), "%s/%s", pack_dir, WF_PACK_MANIFEST);
+    char *raw = cos_storage_read_file_immediate(mpath);
+    if (raw)
+    {
+        cJSON *root = cJSON_Parse(raw);
+        cos_free(raw);
+        if (root)
+        {
+            cJSON *imgs = cJSON_GetObjectItemCaseSensitive(root, "images");
+            if (imgs && cJSON_IsArray(imgs))
+            {
+                cJSON *it;
+                cJSON_ArrayForEach(it, imgs)
+                {
+                    if (cJSON_IsString(it) && it->valuestring && it->valuestring[0])
+                        _wf_append_path(_wf_paths, &_wf_count, pack_dir, it->valuestring);
+                }
+            }
+            cJSON_Delete(root);
+        }
+    }
+
+    /* 2) manifest 缺省/为空时,回退扫描目录内的图片文件(按文件名排序) */
+    if (_wf_count == 0)
+    {
+        cos_dir_t d = cos_storage_dir_open(pack_dir);
+        if (d)
+        {
+            char name[COS_FS_NAME_MAX];
+            while (cos_storage_dir_read(d, name, sizeof(name)) == COS_OK)
+            {
+                if (!name[0] || name[0] == '.' || !_wf_is_image_name(name))
+                    continue;
+                _wf_append_path(_wf_paths, &_wf_count, pack_dir, name);
+                if (_wf_count >= WF_PACK_MAX_IMAGES)
+                    break;
+            }
+            cos_storage_dir_close(d);
+        }
+        if (_wf_count > 1)
+            qsort(_wf_paths, (size_t)_wf_count, sizeof(char *), _wf_path_cmp);
+    }
+
+    if (_wf_count == 0)
+    {
+        cos_free(_wf_paths);
+        _wf_paths = NULL;
+        return;
+    }
+
+    _wf_index = 0;
+    _wf_show_current();
 }
 
 static void _builtin_time_update_cb(lv_timer_t *timer)
@@ -428,6 +656,16 @@ static void _builtin_released_cb(lv_event_t *e)
     COS_LOG_D("home catcher release: dx=%d dy=%d (right-swipe->control center, left-swipe->app list)",
               dx, dy);
     _builtin_swipe_navigate(dx, dy);
+}
+
+static void _builtin_double_click_cb(lv_event_t *e)
+{
+    LV_UNUSED(e);
+    /* 双击表盘:切换到下一张背景图(仅当图片包内有多张图时) */
+    if (_wf_count <= 1)
+        return;
+    _wf_index = (_wf_index + 1) % _wf_count;
+    _wf_show_current();
 }
 
 void cos_watchface_builtin_test_swipe(lv_coord_t dx, lv_coord_t dy)

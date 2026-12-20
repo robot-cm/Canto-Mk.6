@@ -46,6 +46,9 @@ extern const lv_image_dsc_t cos_icon_spotify;
 #endif
 #include "apps/eqsolver/cos_eqsolver.h"
 #include "apps/calendar/cos_calendar.h"
+#include "apps/wallpaper/cos_wallpaper.h"
+/* Wallpaper App 图标编译进 Flash(resources/images/icon/cos_icon_wallpaper.c) */
+extern const lv_image_dsc_t cos_icon_wallpaper;
 #include "cos_service_storage.h"
 #include "cos_app_header.h"
 #include "cos_mem.h"
@@ -128,6 +131,7 @@ const char *cos_native_app_id_list[COS_NATIVE_APP_LAST] = {
     "com.cantomk6.eqsolver",
     "com.cantomk6.notepad",
     "com.cantomk6.calendar",
+    "com.cantomk6.wallpaper",
 };
 
 const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
@@ -147,6 +151,7 @@ const char *cos_native_app_icon_list[COS_NATIVE_APP_LAST] = {
     COS_IMG_EQSOLVER,
     COS_IMG_NOTEPAD,
     COS_IMG_CALENDAR,
+    COS_IMG_WALLPAPER,
 };
 
 const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
@@ -166,6 +171,7 @@ const cos_sys_app_entry_t cos_native_app_entry_list[COS_NATIVE_APP_LAST] = {
     cos_eqsolver_enter,
     cos_notepad_enter,
     cos_calendar_enter,
+    cos_wallpaper_enter,
 };
 
 static void _app_list_on_resueme(cos_activity_t *a);
@@ -521,6 +527,11 @@ static const void *_app_list_resolve_icon(const char *app_id, char *icon_path, s
     }
 
     int32_t native_index = _app_list_find_native_app(app_id);
+    /* Wallpaper:图标编译进 Flash(cos_icon_wallpaper),不依赖 SD 上的 .bin。 */
+    if (native_index == COS_NATIVE_APP_WALLPAPER)
+    {
+        return &cos_icon_wallpaper;
+    }
 #if defined(CONFIG_USB_MSC_APP_ENABLE) && CONFIG_USB_MSC_APP_ENABLE
     /* USB MSC:图标编译进 Flash(cos_icon_usb_msc),不依赖 SD 上的 .bin。
      * 直接返回 lv_image_dsc_t 指针,lv_image_set_src() 原生支持。 */

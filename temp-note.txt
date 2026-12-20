@@ -49,6 +49,14 @@ PORT=/dev/ttyACM0
 stty -F "$PORT" 115200 raw -echo -hupcl
 printf 'time set %s\r\n' "$(date '+%Y-%m-%d %H:%M:%S')" > "$PORT"
 
+python3.11 scripts/watchface_pack.py /home/erashaperavm/图片/watchface/watchface常驻/ -o /home/erashaperavm/图片/watchface/watchface常驻/o --name "omni"
+
+python3.11 scripts/watchface_pack.py /home/erashaperavm/图片/watchface/watchface景象/ -o /home/erashaperavm/图片/watchface/watchface景象/o --name "scene"
+
+python3.11 scripts/watchface_pack.py /home/erashaperavm/图片/watchface/watchface人物/ -o /home/erashaperavm/图片/watchface/watchface人物/o --name "character"
+
+python3.11 scripts/watchface_pack.py /home/erashaperavm/图片/watchface/watchface象征/ -o /home/erashaperavm/图片/watchface/watchface象征/o --name "symbol"
+
 python3.11 scripts/album_optimize.py --input "/home/erashaperavm/图片/电驭叛客游戏截图" --output "/home/erashaperavm/图片/电驭叛客游戏截图优化"
 
 python3.11 scripts/album_optimize.py --input "/home/erashaperavm/图片/cdpr" --output "/home/erashaperavm/图片/cdpr优化"

@@ -37,6 +37,9 @@ extern "C" {
  * cos_icon_spotify(lv_image_dsc_t)直接作为图标源,此路径仅作占位/回退。 */
 #define COS_IMG_SPOTIFY "/sdcard/theme/icons/spotify.bin"
 #define COS_IMG_PROFMONITOR "/sdcard/theme/icons/profmonitor.bin"
+/* Wallpaper App 图标:仓库内无 wallpaper.bin,实际由编译进 Flash 的
+ * cos_icon_wallpaper(lv_image_dsc_t)直接作为图标源,此路径仅作占位/回退。 */
+#define COS_IMG_WALLPAPER "/sdcard/theme/icons/wallpaper.bin"
 
 #ifdef __cplusplus
 }

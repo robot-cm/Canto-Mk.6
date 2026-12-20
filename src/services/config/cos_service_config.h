@@ -24,6 +24,8 @@ extern "C" {
 #define COS_CONFIG_KEY_DEVICE_NAME_STR "device_name"
 #define COS_CONFIG_KEY_LANGUAGE_STR "language"
 #define COS_CONFIG_KEY_WATCHFACE_ID_STR "wf_id"
+/* Watchface image carousel: selected pack folder under /sdcard/watchface ("" = none) */
+#define COS_CONFIG_KEY_WATCHFACE_PACK_STR "watchface_pack"
 #define COS_CONFIG_KEY_BLUETOOTH_BOOL "bluetooth"
 #define COS_CONFIG_KEY_DISPLAY_BRIGHTNESS_NUMBER "display_brightness"
 #define COS_CONFIG_KEY_SPEAKER_VOLUME_NUMBER "speaker_volume"
