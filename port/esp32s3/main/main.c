@@ -691,40 +691,6 @@ static esp_err_t board_sd_mount(void)
     s_sd_vfs_mounted  = true;
 #endif
 
-    /* [DIAG-FS] 文件系统逐层实验:定位 fopen("wb") errno=22 的层次 */
-    {
-        FILE *f = NULL;
-        int r = 0;
-        errno = 0;
-        f = fopen("/sdcard/_fs_test.txt", "wb");
-        ESP_LOGI(TAG, "[DIAG-FS] 1 fopen /sdcard/_fs_test.txt wb -> %s errno=%d (%s)",
-                 f ? "OK" : "FAIL", errno, strerror(errno));
-        if (f) { fputs("hi", f); fclose(f); }
-        errno = 0;
-        r = mkdir("/sdcard/.sys", 0755);
-        ESP_LOGI(TAG, "[DIAG-FS] 2 mkdir /sdcard/.sys -> %d errno=%d (%s)",
-                 r, errno, strerror(errno));
-        errno = 0;
-        f = fopen("/sdcard/.sys/_fs_test2.txt", "wb");
-        ESP_LOGI(TAG, "[DIAG-FS] 3 fopen /sdcard/.sys/_fs_test2.txt wb -> %s errno=%d (%s)",
-                 f ? "OK" : "FAIL", errno, strerror(errno));
-        if (f) { fputs("hi", f); fclose(f); }
-        errno = 0;
-        r = mkdir("/sdcard/.sys/config", 0755);
-        ESP_LOGI(TAG, "[DIAG-FS] 4 mkdir /sdcard/.sys/config -> %d errno=%d (%s)",
-                 r, errno, strerror(errno));
-        errno = 0;
-        f = fopen("/sdcard/.sys/config/cfg.json", "wb");
-        ESP_LOGI(TAG, "[DIAG-FS] 5 fopen /sdcard/.sys/config/cfg.json wb -> %s errno=%d (%s)",
-                 f ? "OK" : "FAIL", errno, strerror(errno));
-        if (f) { fputs("{}", f); fclose(f); }
-        errno = 0;
-        f = fopen("/sdcard/.sys/config/", "wb");
-        ESP_LOGI(TAG, "[DIAG-FS] 6 fopen dir-as-file -> %s errno=%d (%s)",
-                 f ? "OK" : "FAIL", errno, strerror(errno));
-        if (f) fclose(f);
-    }
-
     /* [DIAG] SD 读路径:确认临时缓冲是否可落 PSRAM、FATFS 缓冲是否满足直读 */
     {
         esp_dma_mem_info_t dma_info;

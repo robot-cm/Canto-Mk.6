@@ -2274,3 +2274,157 @@ Video 用宏 (`CAPSULE_W/H/Y`),Album/Texthub 直接写字面量并注明
 x54..104 / y212..220 有轻微重叠。三个 App 一致,且 Video 一直是
 这么显示的没有视觉问题(胶囊从 x54 起,短文本不会压上),
 所以保持原样,不引入新的差异。
+
+---
+
+# Agent 经验总结：Material 3 改造、表盘图片轮播与「深睡后配置被清空」排查（2026-12）
+
+> 来源：多轮真实改造与真机串口日志（XIAO ESP32-S3 + Round Display，Reset reason=8 deep-sleep wake）。
+> 覆盖：M3 token 化、去 CPU/内存装饰、表盘重做、图片包轮播、Wallpaper C App、README 重写。
+> **本次最值钱的一条**：深睡后壁纸丢失，不是加载时机、不是配置写入失败，而是**开机诊断代码用 `fopen(...,"wb")` 打开真实 `cfg.json` 并写入 `{}`，每次启动都把配置文件清空**。
+
+---
+
+## 一、Bug 一句话结论
+
+**启动诊断代码拿真实配置文件做了写测试**：`port/esp32s3/main/main.c` 的 `[DIAG-FS]` 块在 SD 挂载后
+`fopen("/sdcard/.sys/config/cfg.json", "wb")` 并 `fputs("{}", f)` —— `wb` 模式**先截断文件**，
+于是**每次开机（含深睡唤醒，深睡唤醒=完整重启）都把 cfg.json 重置为空对象**。
+所有保存的键（`watchface_pack`、`wf_id`、闹钟、倒计时、代理…）全部丢失，表盘日志表现为
+`carousel: no pack selected ... want=0`。
+
+---
+
+## 二、Material 3 改造落地要点（可复用）
+
+### 2.1 单一 token 表 + 离线调色板，运行时零取色计算
+- 种子色 `0x2094FA`（原名义主色 `COS_COLOR_BLUE`，与运行时实际 `LV_PALETTE_BLUE`≈`0x2196F3` 一致）。
+- `scripts/gen_m3_palette.py` 离线生成 tonal palette（CIELAB L* 近似 HCT tone + gamut clip），
+  固化 26 个色角色到 `src/ui/theme/cos_theme.h` 的 `C_*` 宏；固件只查表，不做颜色运算。
+  - 坑：逆变换 `f⁻¹(t)` 在 `t ≤ (6/29)³` 分支**不要多乘 3**，否则低亮度 tone 全错（曾生成出比 tone 4 还亮的 tone 6）。
+- 四类 token 集中一处：颜色 `C_*` / 形状 `SHAPE_XS..FULL` / 字体 `T_DISPLAY..LABEL` / 动效 `MOTION_*`。
+  旧 `COS_THEME_*` 别名指向新 token，四套并存主题（COS/WOS/liquid-glass/theme-manager）合并。
+- 主题注入点 `cos_core.c` 从硬编码 `lv_palette_main(LV_PALETTE_BLUE/RED)` 改为 `cos_theme_set(C_PRIMARY, C_SECONDARY, ...)`。
+
+### 2.2 去 CPU/内存开销（用户明确要求）
+- 所有 `shadow_width` 清零；去模糊/大面积渐变；liquid-glass 只留 1px 高光边框。
+- 删装饰性动画：循环呼吸（400ms 无限）、按压缩放、逐控件 fade-in、JS 打字机、Glitch 40ms 无限循环、状态闪烁。
+- 保留的轻量反馈都受 `COS_MOTION_DISABLE` 控制：按钮 state layer 100ms、开关/滑块 150ms、
+  表冠焦点轮廓淡入 100ms、JS 按压脉冲一次性约 140ms。
+- LVGL9 API：`lv_anim_set_time` → `lv_anim_set_duration` 全量迁移。
+- 坑：`replace_all("lv_anim_set_time(",...)` 会误伤 `sni_api_lv_anim_set_time(` 这个 **JS 绑定函数名**
+  （它包含该子串）。函数名必须保留，只改函数体内的 LVGL 调用。
+
+### 2.3 表盘重做
+- 主时间 `DD:HH:MM`（40px 大号），辅助行 `英文星期缩写 · 节日名`（小号），无标题，纯白 `0xFFFFFF`。
+- 节日从 Calendar 获取：在 `cos_calendar.c/h` 导出 `cos_calendar_festival_name()`，
+  惰性加载 `/sdcard/calendar/festival.json` 并缓存在**独立**静态数组（与 App 的 `s_fests` 解耦，加载不触发 UI）。
+- 主时间仅分钟变化时重绘，辅助行仅日期变化时重绘，不做每秒 `lv_label_set_text`。
+- **中文字号坑**：16px 档 `jbm_16` 的 fallback 是 `han_sans_16`（仅 177 字旧提示文案子集），
+  节日汉字不在子集 → 回退到全量 `han_sans_22`，看起来比英文大很多。
+  改用 `COS_FONT_SIZE_MICRO`(13px) → `jbm_13` fallback 到 `han_sans_13`（全 CJK），中英文一致变小。
+  **排查套路：先查字体 fallback 链，别急着调字号数字。**
+
+---
+
+## 三、表盘图片轮播 + Wallpaper C App
+
+### 3.1 数据契约
+```
+/sdcard/watchface/<pack>/manifest.json   # {"name":..., "images":["img_001.png",...]}
+/sdcard/watchface/<pack>/img_001.png     # 1:1 比例，脚本预生成
+```
+- 选中包名存配置键 `watchface_pack`（由 Wallpaper App 写入）。
+- 表盘 on_enter/on_resume 加载；双击表盘切下一张；SD 不可用/未选包/解码失败一律隐藏背景，不崩。
+- 内存：切图时先 `lv_image_set_src(new)` 再 `lv_image_cache_drop(old)` —— **顺序不能反**：
+  旧图仍被 widget 引用时 drop 不掉，先切换释放引用才能真正回收解码缓存。
+
+### 3.2 配套脚本与 App
+- `scripts/watchface_pack.py`：居中裁剪 1:1 → 缩放 240×240 → 调色板 PNG（`--colors 256` + optimize）→ 写 manifest。
+- Wallpaper C App（`src/apps/wallpaper/`）：仿 Notepad，列出 `/sdcard/watchface` 下所有文件夹，
+  右侧「+」选用/取消（写 `watchface_pack`），不预览图片。
+  - 图标用 `resources/images/icon/wallpaper.png` → `python3 scripts/icon/webp2c.py ... --size 36 --name wallpaper`
+    生成 `cos_icon_wallpaper.c`（编译进 Flash，**不依赖 SD 上的 icon.bin**）。
+  - 注册四处：`cos_app_list.h` 枚举、`cos_app_list.c` 三数组 + `_app_list_resolve_icon` 特例、
+    `cos_image_resuorces.h` 占位宏、`port/esp32s3/main/CMakeLists.txt` 显式加入图标 .c。
+  - **新增 .c 文件后必须重新 `cmake -S simulator -B simulator/build`**：根 CMake 用 `GLOB_RECURSE`，
+    不重跑 configure 不会纳入新源文件。
+
+---
+
+## 四、深睡后壁纸丢失：两次误判与最终根因（本次核心）
+
+### 4.1 现象与日志
+```text
+Board: Reset reason: 8 (deep-sleep wake)
+[WFBuiltin] carousel: no pack selected (sdcard unavailable or empty config)
+[WFBuiltin] carousel: no background, schedule retry (5 left, want=0)
+```
+`want=0` = 配置键 `watchface_pack` 根本没读到。**这个标志位直接把问题从"加载层"移到"配置层"。**
+
+### 4.2 误判一：加载时机（错）
+症状是"冷启动丢、去 App 转一圈返回就好"，且 `on_enter` 失败、`on_resume` 成功，
+很像 SD/解码器未就绪 → 加了"2 秒后重试、最多 5 次"的兜底。
+但用户烧录后仍 `want=0` —— **重试再多次也读不到一个已被清空的文件**。
+教训：重试只能治"偶发时序"，治不了"持久化被破坏"；看到 `want=0` 应先查配置文件内容。
+
+### 4.3 误判二：config set 空对象覆盖（真隐患，但非本次主因）
+所有 `cos_config_set_*` 原本是 `load cfg.json → 改一键 → save 整个文件`，
+load 失败时 `cJSON_CreateObject()` 空白对象再 save，会把其他键全抹掉。已修：
+`_config_load_for_set()` —— 文件存在但 load 失败就**放弃写入**，仅首次启动（文件不存在）才新建空对象；
+`cos_service_config_init()` 里 cfg.json 存在但解析失败也**保留文件**，不再 `_create_default_cfg_json` 覆盖。
+这个是真 bug，但不是本次 `want=0` 的原因（启动时几十次 set 都显示 Successfully）。
+
+### 4.4 真因：启动诊断代码每次清空 cfg.json
+日志铁证（开机早期、SD 挂载后、`cos_init()` 之前）：
+```text
+[DIAG-FS] 5 fopen /sdcard/.sys/config/cfg.json wb -> OK errno=0 (Success)
+```
+`port/esp32s3/main/main.c` 的 `[DIAG-FS]` 块（定位历史 `fopen("wb") errno=22` 的临时实验）：
+```c
+f = fopen("/sdcard/.sys/config/cfg.json", "wb");   // 截断真实配置
+if (f) { fputs("{}", f); fclose(f); }              // 写空对象
+```
+深睡唤醒 = 完整重启 → 每次唤醒都重跑这段 → 配置必被清空。
+"去 App 重新设置"只是把键临时写回，下次启动又被清掉，所以用户反复遇到。
+
+### 4.5 修复
+1. 删除整个 `[DIAG-FS]` 诊断块（历史遗留，拿真实配置文件做写测试，还在 SD 上留下 `_fs_test.txt` 垃圾）。
+2. 表盘兜底重试收紧为"仅配置已选包但加载失败时重试"；未选包是正常状态，停止重试。
+3. 保留 4.3 的 config set 防护与 ENOENT 日志静默作为兜底。
+
+### 4.6 顺带消除的日志噪音
+`config.json` 的 ERROR 来自 alarm/countdown 每秒 tick 读**尚未创建**的 app 私有配置：
+- `cos_fs_port_posix.c`：`fopen` 失败且 `errno == ENOENT` 时不再打 ERROR（文件不存在是正常状态，调用方已 `if (!data) return;`）。
+- `cos_service_storage.c`：`cos_storage_read_file_immediate` 打不开文件不再打 ERROR（底层只对真实错误记录）。
+- 真实错误（权限、IO）仍会打印，不会被掩盖。
+- 注意：真机日志若仍出现这些 ERROR，说明**固件未重新烧录**（模拟器验证通过不代表真机生效）。
+
+---
+
+## 五、通用教训（跨项目可复用）
+
+1. **调试/诊断代码绝不能写真实配置文件**。要测写权限就用 `_fs_test.txt` 这类专用临时文件，
+   `fopen(path,"wb")` 会**先截断**，哪怕只写 `{}` 也是破坏性操作。
+2. **深睡唤醒 = 完整重启**：所有"开机时执行一次"的代码都会重跑。排查"唤醒后状态丢失"时，
+   先全书搜索启动路径里对目标文件的写操作，再看业务层。
+3. **日志里的 `[DIAG-*]` 块是重点嫌疑人**：这类历史实验代码常有副作用，且早就没人记得。
+   本次从一行 `fopen cfg.json wb` 直接锁定根因，比继续改业务层快几个数量级。
+4. **"配置读不到"和"配置加载失败"是两类问题**：前者查持久化/配置文件内容，后者查时序/解码。
+   用日志里的标志（如 `want=0`、直接打印配置值）先分流，再决定修哪层。
+5. **时间/日期类 UI 的中文 fallback 链**要实测：子集字库不含的字符会跳到全量字库，字号突变是常见"中文太大"根因。
+6. **错误日志要区分"正常缺失"与"真实故障"**：ENOENT 对可选文件是常态，按 ERROR 刷屏会淹没真问题；
+   在文件系统边界统一静默处理，调用方用返回值判断。
+7. **新增源文件要重新 configure**：`GLOB_RECURSE` 不会自动感知新文件；图标 .c 还要显式加入真机 CMake 列表。
+
+---
+
+## 六、验证清单（本次改动后）
+
+- [ ] 真机：Wallpaper App 选包 → 深睡 → 唤醒，壁纸保持（日志不再 `want=0`）
+- [ ] 启动日志不再出现 `[DIAG-FS] ... cfg.json wb`
+- [ ] `cat /sdcard/.sys/config/cfg.json` 里 `watchface_pack` 键跨重启仍在
+- [ ] 双击表盘切下一张；SD 卡拔出/无包时表盘正常显示纯文字，不崩
+- [ ] 节日中文与英文同为 13px 档，无字号突变
+- [ ] `node --check apps/{stopwatch,timer,breach}/main.js`；模拟器 `ui_framework`/`launcher`/`watchface_gesture` 全过
+- [ ] 真机 ERROR 日志无 `app_data/.../config.json` 的 ENOENT 噪音（确认已烧录新固件）

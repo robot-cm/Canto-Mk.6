@@ -485,14 +485,12 @@ static void _wf_load_pack(void)
     COS_LOG_I("carousel: %d image(s) ready", _wf_count);
 
 done:
-    /* 冷启动兜底:尚未显示背景时安排有限次低频重试,每次重新读配置。
-     * 覆盖两种时序:(1) 配置在冷启动早期尚未可读;(2) SD/解码器未就绪。
-     * 成功显示后立即清零停止;未选包也最多重试 5 次(约 10s),之后永久停止。 */
-    if (_wf_count == 0 && _wf_retry_left > 0)
+    /* 冷启动兜底:配置已选包但尚未成功加载(如 SD/解码器未就绪)时,
+     * 安排有限次低频重试;成功显示或未选包则停止(未选包属正常状态,不重试)。 */
+    if (_wf_want_pack && _wf_count == 0 && _wf_retry_left > 0)
     {
         _wf_retry_ticks = WF_LOAD_RETRY_TICKS;
-        COS_LOG_W("carousel: no background, schedule retry (%d left, want=%d)",
-                  _wf_retry_left, _wf_want_pack);
+        COS_LOG_W("carousel: pack not ready, schedule retry (%d left)", _wf_retry_left);
     }
     else
     {
