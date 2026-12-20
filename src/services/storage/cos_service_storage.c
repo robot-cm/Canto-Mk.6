@@ -473,7 +473,9 @@ char *cos_storage_read_file_immediate(const char *path)
     cos_file_t fp = cos_fs_open_read(path);
     if (fp == COS_FILE_INVALID)
     {
-        COS_LOG_E("Failed to open file: %s", path);
+        /* File absent is a normal case: callers treat NULL as "no data yet"
+         * (e.g. alarm/countdown config before the app first writes it).
+         * cos_fs_open_read already logs genuine (non-ENOENT) errors. */
         return NULL;
     }
 

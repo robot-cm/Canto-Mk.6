@@ -157,8 +157,14 @@ cos_file_t cos_fs_open_read(const char *path)
 #else
     FILE *fp = fopen(cos_fs_realpath(path, resolved, sizeof(resolved)), "rb");
     if (fp == NULL)
-        COS_LOG_E("[cos_fs] open_read FAIL: '%s' errno=%d (%s) root='%s'",
-                  resolved, errno, strerror(errno), _s_fs_root);
+    {
+        /* Missing file is a normal state (e.g. an app that never wrote its
+         * config yet, checked by callers via `if (!data) ...`). Only log
+         * genuine errors so expected "file absent" does not flood logs. */
+        if (errno != ENOENT)
+            COS_LOG_E("[cos_fs] open_read FAIL: '%s' errno=%d (%s) root='%s'",
+                      resolved, errno, strerror(errno), _s_fs_root);
+    }
     return fp;
 #endif
 }

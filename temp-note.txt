@@ -61,7 +61,9 @@ python3.11 scripts/album_optimize.py --input "/home/erashaperavm/图片/电驭�
 
 python3.11 scripts/album_optimize.py --input "/home/erashaperavm/图片/cdpr" --output "/home/erashaperavm/图片/cdpr优化"
 
-cd /home/erashaperavm/下载/Canto-Mk.6 && python3.11 scripts/video_optimize.py -i "/home/erashaperavm/视频/cyberpunk:edgerunners2.mp4" -o "/home/erashaperavm/视频/" --fps 24
+cd /home/erashaperavm/下载/Canto-Mk.6 && python3.11 scripts/video_optimize.py -i "/home/erashaperavm/视频/mv" -o "/home/erashaperavm/视频/mvo" --fps 5
+
+cd /home/erashaperavm/下载/Canto-Mk.6 && python3.11 scripts/video_optimize.py -i "/home/erashaperavm/视频/cyberpunk" -o "/home/erashaperavm/视频/cyberpunko" --fps 5
 
 python3.11 scripts/icon/sync_app_icons.py
 

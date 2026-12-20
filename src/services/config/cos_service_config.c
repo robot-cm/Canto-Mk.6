@@ -57,19 +57,52 @@ static cos_result_t _cos_config_save_and_broadcast(cJSON *root)
     return ret;
 }
 
+/**
+ * Load the config root for a "set" operation.
+ *
+ * CRITICAL: if the file exists but cannot be parsed/read (e.g. a transient
+ * SD-card glitch right after deep-sleep boot), we MUST NOT fall back to an
+ * empty object -- doing so and saving would wipe every other key (including
+ * watchface_pack / alarm / countdown). Return NULL and let the caller abort
+ * the write. Only a genuinely absent file (first boot) gets a fresh object.
+ *
+ * @param out  receives the cJSON root (caller owns it)
+ * @return COS_OK on success (out always set), error otherwise (out untouched)
+ */
+static cos_result_t _config_load_for_set(cJSON **out)
+{
+    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
+    if (root)
+    {
+        *out = root;
+        return COS_OK;
+    }
+
+    /* File exists but failed to load: never overwrite it with an empty object. */
+    if (cos_storage_is_file(COS_CONFIG_FILE_PATH))
+    {
+        COS_LOG_E("[DIAG] cfg.json exists but load failed - abort set to avoid wiping keys");
+        return COS_ERR_JSON_ERROR;
+    }
+
+    /* First boot: no file yet, start from a fresh object. */
+    root = cJSON_CreateObject();
+    if (!root)
+        return COS_ERR_MEM;
+    *out = root;
+    return COS_OK;
+}
+
 cos_result_t cos_config_set_bool(const char *key, bool value)
 {
     COS_CHECK_PTR_RETURN_VAL(key, COS_ERR_VAR_NULL);
 
     COS_LOG_I("Try set \"%s\" = \"%s\"", key, value ? "true" : "false");
 
-    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
-    if (!root)
-    {
-        root = cJSON_CreateObject();
-        if (!root)
-            return COS_ERR_MEM;
-    }
+    cJSON *root = NULL;
+    cos_result_t lr = _config_load_for_set(&root);
+    if (lr != COS_OK)
+        return lr;
 
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item)
@@ -93,13 +126,10 @@ cos_result_t cos_config_set_string(const char *key, const char *value)
 
     COS_LOG_I("Try set \"%s\" = \"%s\"", key, value);
 
-    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
-    if (!root)
-    {
-        root = cJSON_CreateObject();
-        if (!root)
-            return COS_ERR_MEM;
-    }
+    cJSON *root = NULL;
+    cos_result_t lr = _config_load_for_set(&root);
+    if (lr != COS_OK)
+        return lr;
 
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item)
@@ -122,13 +152,10 @@ cos_result_t cos_config_set_string_silent(const char *key, const char *value)
     COS_CHECK_PTR_RETURN_VAL(key && value, COS_ERR_VAR_NULL);
 
     /* NOTE: deliberately does NOT log `value` (secrets: proxy password, etc.) */
-    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
-    if (!root)
-    {
-        root = cJSON_CreateObject();
-        if (!root)
-            return COS_ERR_MEM;
-    }
+    cJSON *root = NULL;
+    cos_result_t lr = _config_load_for_set(&root);
+    if (lr != COS_OK)
+        return lr;
 
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item)
@@ -145,13 +172,10 @@ cos_result_t cos_config_set_number(const char *key, double value)
 
     COS_LOG_I("Try set \"%s\" = \"%g\"", key, value);
 
-    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
-    if (!root)
-    {
-        root = cJSON_CreateObject();
-        if (!root)
-            return COS_ERR_MEM;
-    }
+    cJSON *root = NULL;
+    cos_result_t lr = _config_load_for_set(&root);
+    if (lr != COS_OK)
+        return lr;
 
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item)
@@ -244,15 +268,15 @@ void cos_service_config_init()
     }
     else
     {
-        // Check if config file is valid
+        // Check if config file is valid. If it exists but fails to load (e.g.
+        // a transient SD-card glitch right after deep-sleep boot), DO NOT
+        // overwrite it with a default object -- that would wipe every saved
+        // key (watchface_pack, alarm, countdown, proxy...). Keep the file
+        // untouched and let get_* fall back to in-memory defaults this boot.
         cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
         if (!root)
         {
-            if (_create_default_cfg_json(COS_CONFIG_FILE_PATH) != COS_OK)
-            {
-                COS_LOG_E("Create default config json failed");
-                COS_LOG_W("Config file invalid & recreate failed - using in-memory defaults");
-            }
+            COS_LOG_E("[DIAG] cfg.json exists but failed to parse - keeping file, using in-memory defaults");
         }
         else
         {
@@ -332,13 +356,10 @@ cos_result_t cos_config_set_json(const char *key, cJSON *json_value)
 
     COS_LOG_I("Try set JSON \"%s\"", key);
 
-    cJSON *root = cos_storage_json_load(COS_CONFIG_FILE_PATH);
-    if (!root)
-    {
-        root = cJSON_CreateObject();
-        if (!root)
-            return COS_ERR_MEM;
-    }
+    cJSON *root = NULL;
+    cos_result_t lr = _config_load_for_set(&root);
+    if (lr != COS_OK)
+        return lr;
 
     cJSON *item = cJSON_GetObjectItem(root, key);
     if (item)

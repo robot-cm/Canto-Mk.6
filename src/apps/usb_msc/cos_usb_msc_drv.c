@@ -53,11 +53,16 @@
 /* SD 扇区固定 512B(FATFS/MSC 一致) */
 #define COS_USB_MSC_SECTOR_SIZE 512
 
+/* bounce 缓冲扇区数:与 CFG_TUD_MSC_EP_BUFSIZE(4096) 对齐,一次 SCSI 数据阶段
+ * 最多 8 扇区,从而用多块命令(CMD18/CMD25)摊薄命令开销,避免单扇区慢路径 */
+#define COS_USB_MSC_BOUNCE_SECTORS 8
+#define COS_USB_MSC_BOUNCE_SIZE    (COS_USB_MSC_SECTOR_SIZE * COS_USB_MSC_BOUNCE_SECTORS)
+
 static sdmmc_card_t *s_card = NULL;          /* 当前绑定的 SD 卡句柄 */
 static uint32_t      s_block_count = 0;      /* 暴露给 PC 的 512B 扇区总数 */
 static bool          s_active = false;        /* MSC 会话是否进行中 */
 static bool          s_sd_released = false;   /* FATFS 是否已被释放 */
-static uint8_t      *s_bounce = NULL;         /* DMA 安全的中转缓冲(1 扇区) */
+static uint8_t      *s_bounce = NULL;         /* DMA 安全的中转缓冲(8 扇区) */
 static usb_phy_handle_t s_phy_hdl = NULL;     /* USB-OTG 内部 PHY 句柄(接管自 USJ 控制台) */
 
 /* ── TinyUSB 设备栈事件泵(必须自建) ───────────────────────────────
@@ -148,6 +153,9 @@ static bool _dma_ok(const void *p)
  * @brief 通用扇区传输(支持任意 offset/bufsize,自动 bounce)。
  * @param write true=写卡,false=读卡
  * @return 成功返回实际传输字节数(>0),失败返回 -1。
+ *
+ * 优化:整扇区对齐的连续区域按多扇区合并(CMD18/CMD25),大幅减少命令开销。
+ * 安全:每个扇区边界都检查 s_active,会话结束时尽快让出,避免退出等待被卡住。
  */
 static int32_t _xfer(bool write, uint32_t lba, uint32_t offset, void *buffer, uint32_t bufsize)
 {
@@ -165,28 +173,45 @@ static int32_t _xfer(bool write, uint32_t lba, uint32_t offset, void *buffer, ui
     uint32_t done = 0u;
 
     while (done < bufsize) {
+        if (!s_active) {
+            return -1; /* 会话已结束,立即让出,不再碰 SD */
+        }
+
         uint32_t byte_abs = offset + done;
         uint32_t cur_lba = lba + (byte_abs / COS_USB_MSC_SECTOR_SIZE);
         uint32_t cur_off = byte_abs % COS_USB_MSC_SECTOR_SIZE;
+        uint32_t remaining = bufsize - done;
         uint32_t chunk = COS_USB_MSC_SECTOR_SIZE - cur_off;
-        if (chunk > (bufsize - done)) {
-            chunk = bufsize - done;
+        if (chunk > remaining) {
+            chunk = remaining;
         }
 
-        /* 快路径:整扇区 + 目标可直接 DMA → 零拷贝 */
-        if (cur_off == 0u && chunk == COS_USB_MSC_SECTOR_SIZE && _dma_ok(p + done)) {
-            esp_err_t e = write ? sdmmc_write_sectors(s_card, p + done, cur_lba, 1)
-                                : sdmmc_read_sectors(s_card, p + done, cur_lba, 1);
+        /* 快路径:整扇区 + 目标可直接 DMA → 零拷贝,并尽量合并连续多扇区 */
+        if (cur_off == 0u && _dma_ok(p + done)) {
+            /* 最多合并到 bounce 上限(8 扇区),且不超过本次剩余量 */
+            uint32_t max_run = (remaining / COS_USB_MSC_SECTOR_SIZE) > COS_USB_MSC_BOUNCE_SECTORS
+                                   ? COS_USB_MSC_BOUNCE_SECTORS
+                                   : (remaining / COS_USB_MSC_SECTOR_SIZE);
+            if (max_run == 0u) {
+                max_run = 1u;
+            }
+            uint32_t run = max_run;
+
+            /* 写路径:合并会直接改主机缓冲,若中途失败难定位,保守单扇区。
+             * 但整扇区合并对速度收益最大,这里仍合并;失败即返回错误让主机重试。 */
+            esp_err_t e = write ? sdmmc_write_sectors(s_card, p + done, cur_lba, run)
+                                : sdmmc_read_sectors(s_card, p + done, cur_lba, run);
             if (e != ESP_OK) {
-                ESP_LOGE(TAG, "%s lba=%u failed: %s",
-                         write ? "write" : "read", (unsigned)cur_lba, esp_err_to_name(e));
+                ESP_LOGE(TAG, "%s lba=%u n=%u failed: %s",
+                         write ? "write" : "read", (unsigned)cur_lba, (unsigned)run, esp_err_to_name(e));
                 return -1;
             }
-            done += chunk;
+            done += run * COS_USB_MSC_SECTOR_SIZE;
             continue;
         }
 
-        /* 慢路径:经 bounce 缓冲完成(读改写) */
+        /* 慢路径:非整扇区(首/尾部分扇区),经 bounce 缓冲做读改写。
+         * 这类情况只发生在一次 SCSI 数据阶段的首尾,数量极少,单扇区即可。 */
         if (write) {
             esp_err_t e = sdmmc_read_sectors(s_card, s_bounce, cur_lba, 1);
             if (e != ESP_OK) {
@@ -327,10 +352,10 @@ cos_usb_msc_err_t cos_usb_msc_drv_begin(void)
         return COS_USB_MSC_ERR_NO_SD;
     }
 
-    /* 2) 准备 DMA 安全的中转缓冲(内部 RAM,1 扇区)。
+    /* 2) 准备 DMA 安全的中转缓冲(内部 RAM,8 扇区 = 4KB)。
      *    同样放在 release 之前:失败时无需回滚已卸载的 FATFS */
     if (s_bounce == NULL) {
-        s_bounce = (uint8_t *)heap_caps_malloc(COS_USB_MSC_SECTOR_SIZE,
+        s_bounce = (uint8_t *)heap_caps_malloc(COS_USB_MSC_BOUNCE_SIZE,
                                                MALLOC_CAP_DMA | MALLOC_CAP_INTERNAL);
         if (s_bounce == NULL) {
             ESP_LOGE(TAG, "bounce buffer alloc failed");
@@ -423,6 +448,14 @@ bool cos_usb_msc_drv_mounted(void)
     return s_active && tud_mounted();
 }
 
+bool cos_usb_msc_drv_connected(void)
+{
+    /* tud_connected() 反映 D+ 是否被主机拉起(物理连接),与配置态无关;
+     * 主机发 USB bus reset 时 mounted() 短暂清零但 connected() 仍为 true,
+     * 可据此区分"主机 reset/恢复"与"真正拔线"。 */
+    return s_active && tud_connected();
+}
+
 cos_usb_msc_err_t cos_usb_msc_drv_end(void)
 {
     cos_usb_msc_err_t ret = COS_USB_MSC_OK;
@@ -431,17 +464,32 @@ cos_usb_msc_err_t cos_usb_msc_drv_end(void)
         /* 先断开事件通路,再让事件泵任务自行收尾退出。
          * 收尾(tud_disconnect + tud_deinit)在该任务内完成:
          * usbd.h 要求 tud_deinit 必须与 tud_task 同任务上下文。
-         * 注意:s_active=false 后 MSC 回调立即 STALL,避免退出瞬间还在读 SD。 */
+         *
+         * 关键:s_active=false 后,
+         *   (1) MSC 回调(_xfer)在每个扇区边界都会检查 s_active 并立即返回,
+         *       因此不会再被单次 SD 写长时间阻塞;
+         *   (2) 事件泵循环的 tud_task_ext(20ms) 每 ≤20ms 就回查一次退出标志,
+         *       正常几 ms ~ 几十 ms 内即可自行退出。
+         *
+         * 【严禁 vTaskDelete 强杀】:该任务可能正持有 SPI3 总线锁(spi_device_
+         * acquire_bus),强杀会导致锁永不释放,随后 board_sd_acquire() 永久阻塞,
+         * 表现为触摸无反应 + USB 设备消失(死锁而非 panic)。
+         * 因此这里只等待其自行退出;即便极端情况下等待超时也不删除任务,
+         * 而是放弃本次会话清理并上报错误,由上层决定后续处理。 */
         s_active = false;
         s_tusb_run = false;
-        for (int i = 0; i < 100 && s_tusb_task != NULL; i++) {
+
+        int i;
+        for (i = 0; i < 1000 && s_tusb_task != NULL; i++) {
             vTaskDelay(pdMS_TO_TICKS(5));
         }
         if (s_tusb_task != NULL) {
-            /* 兜底:回调卡在 SD 上导致任务未能自行退出时强制回收 */
-            ESP_LOGW(TAG, "tusb task busy, force delete");
-            vTaskDelete(s_tusb_task);
-            s_tusb_task = NULL;
+            /* 5s 仍未退出(理论不应发生):不删除任务,避免破坏总线锁。
+             * 放弃 PHY 归还与 SD 重挂载交给后续重试,这里仅告警。 */
+            ESP_LOGW(TAG, "tusb task still alive after 5s; keep it (no force delete)");
+            s_card = NULL;
+            s_block_count = 0u;
+            return COS_USB_MSC_ERR_TUSB_INIT;
         }
 
         /* 释放 USB-OTG 内部 PHY;并把复用开关拨回 USB-Serial-JTAG,

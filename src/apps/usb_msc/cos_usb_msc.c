@@ -37,6 +37,10 @@
 #include "cos_activity.h"
 #include "ui/system/cos_round_clip.h"
 
+/* FreeRTOS:teardown 移到独立任务,避免在 LVGL timer 回调里阻塞 SD 重挂载 */
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
+
 #define COS_LOG_TAG "UsbMscApp"
 #include "cos_log.h"
 
@@ -55,6 +59,14 @@
 
 #define ENUM_TIMEOUT_MS 4000u   /* 等待 PC 枚举的最长时间 */
 #define TICK_MS         200u    /* 状态机轮询周期 */
+
+/* teardown 独立任务:栈/优先级(优先级低于 ui_task,避免抢 LVGL 刷新) */
+#define TEARDOWN_TASK_STACK 4096
+#define TEARDOWN_TASK_PRIO  3
+
+/* 拔线判定:连续 N 个 tick 都检测不到物理连接,才确认真正拔出。
+ * 避免主机 USB reset 导致的瞬时 mounted 抖动被误判成拔线。 */
+#define UNPLUG_CONFIRM_TICKS 5  /* 5 * 200ms = 1s */
 
 /* ── 布局常量(240x240 圆形屏) ─────────────────────────────
  * 主题默认字号为 30px(COS_FONT_CFG_LARGE_SIZE),若不显式指定字体,
@@ -99,6 +111,13 @@ static uint32_t s_deadline = 0;
 static bool s_touch_disabled = false;
 static bool s_msc_started = false;
 static bool s_teardown_done = true;
+
+/* 异步 teardown:由独立任务执行,避免阻塞 ui_task */
+static TaskHandle_t s_teardown_task = NULL;
+static volatile bool s_teardown_running = false;
+
+/* 拔线确认计数(见 UNPLUG_CONFIRM_TICKS) */
+static uint32_t s_unplug_ticks = 0;
 
 /* ── 输入冻结 ─────────────────────────────────────────────── */
 
@@ -251,41 +270,84 @@ static void _show_waiting(void)
     }
 }
 
-/* ── 退出 / 清理(幂等) ───────────────────────────────────── */
+/* ── 退出 / 清理(幂等,阻塞部分在独立任务内) ───────────────── */
 
-static void _teardown(void)
+/* teardown 独立任务:执行 drv_end() + board_sd_acquire() 等会阻塞/持锁的
+ * 清理。绝不能在 ui_task(lv_timer 回调)里做这些事:一旦 SD 重挂载阻塞,
+ * LVGL/触摸会整体冻结(即此前"触摸无反应"的死锁表现)。
+ * 注意:本任务内不触碰任何 LVGL 对象,只做驱动层清理。 */
+static cos_usb_msc_err_t s_teardown_err = COS_USB_MSC_OK;
+
+static void _teardown_task(void *arg)
+{
+    (void)arg;
+
+    cos_usb_msc_err_t e = COS_USB_MSC_OK;
+    if (s_msc_started) {
+        e = cos_usb_msc_drv_end();
+        s_msc_started = false;
+    }
+
+    /* 解除电源保持(与 drv_end 解耦,放在任务里保证一定执行) */
+    board_pm_usb_msc_hold(false);
+
+    s_teardown_running = false;
+    s_teardown_task = NULL;
+    s_teardown_err = e;
+
+    if (e != COS_USB_MSC_OK) {
+        COS_LOG_E("USB MSC teardown: drv_end ret=%d", (int)e);
+    }
+    vTaskDelete(NULL);
+}
+
+/* UI 侧的轻量收尾:恢复触摸、停状态机、切 stage。阻塞部分交给 _teardown_task。 */
+static void _teardown_ui(void)
 {
     if (s_teardown_done) {
         return;
     }
     s_teardown_done = true;
 
-    /* 1) 卸载 USB + 重新挂载 SD(批量④退出恢复步骤 1-3) */
-    if (s_msc_started) {
-        cos_usb_msc_err_t e = cos_usb_msc_drv_end();
-        if (e != COS_USB_MSC_OK && s_root != NULL) {
-            /* 重挂载失败也只提示,不 panic */
-            _show_error(e);
-        }
-        s_msc_started = false;
-    }
-
-    /* 2) 恢复触摸(步骤 5) */
+    /* 恢复触摸 */
     if (s_touch_disabled) {
         _set_touch_enabled(true);
         s_touch_disabled = false;
     }
 
-    /* 3) 解除电源保持(步骤 6:恢复正常调度/休眠) */
-    board_pm_usb_msc_hold(false);
-
-    /* 4) 停止状态机 */
+    /* 停止状态机 */
     if (s_timer != NULL) {
         lv_timer_delete(s_timer);
         s_timer = NULL;
     }
 
     s_stage = STAGE_DONE;
+}
+
+static void _teardown(void)
+{
+    if (s_teardown_done) {
+        return;
+    }
+
+    /* 先做 UI 侧非阻塞收尾,再起独立任务做驱动层清理 */
+    _teardown_ui();
+
+    if (s_msc_started && !s_teardown_running) {
+        s_teardown_running = true;
+        BaseType_t r = xTaskCreate(_teardown_task, "cos_msc_end",
+                                   TEARDOWN_TASK_STACK, NULL,
+                                   TEARDOWN_TASK_PRIO, &s_teardown_task);
+        if (r != pdPASS) {
+            /* 创建失败兜底:退化为同步清理(此时无其它选择) */
+            COS_LOG_E("teardown task create failed, sync fallback");
+            cos_usb_msc_err_t e = cos_usb_msc_drv_end();
+            s_msc_started = false;
+            board_pm_usb_msc_hold(false);
+            s_teardown_err = e;
+            s_teardown_running = false;
+        }
+    }
 }
 
 static void _leave(void)
@@ -354,10 +416,19 @@ static void _tick(lv_timer_t *t)
         }
 
         case STAGE_ACTIVE: {
-            /* 拔线 → PC 卸载 → 自动退出并恢复 */
-            if (!cos_usb_msc_drv_mounted()) {
-                COS_LOG_I("USB MSC: cable removed, restoring");
-                _leave();
+            /* 拔线判定:以物理连接(drv_connected)为准,而非 mounted()。
+             * 主机 USB reset/恢复会让 mounted()(配置态)瞬时抖动清零,
+             * 若直接据此退出,复制过程中一次 reset 就会误判拔线并触发
+             * teardown,叠加写卡阻塞正是此前"设备被弹出+触摸无反应"的诱因。
+             * 这里连续 UNPLUG_CONFIRM_TICKS 次都检测不到物理连接才确认拔出。 */
+            if (!cos_usb_msc_drv_connected()) {
+                if (++s_unplug_ticks >= UNPLUG_CONFIRM_TICKS) {
+                    COS_LOG_I("USB MSC: cable removed, restoring");
+                    s_unplug_ticks = 0;
+                    _leave();
+                }
+            } else {
+                s_unplug_ticks = 0;
             }
             break;
         }
@@ -406,6 +477,8 @@ static void _on_enter(cos_activity_t *act)
     s_touch_disabled = false;
     s_msc_started = false;
     s_teardown_done = false;
+    s_teardown_err = COS_USB_MSC_OK;
+    s_unplug_ticks = 0;
 
     cos_activity_set_app_header_visible(act, false);
     cos_activity_set_swipe_back_handler(act, _swipe_back);

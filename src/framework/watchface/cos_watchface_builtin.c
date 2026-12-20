@@ -99,12 +99,19 @@ static int _builtin_last_date = -1;
 #define WF_PACK_DIR            "/sdcard/watchface"
 #define WF_PACK_MANIFEST       "manifest.json"
 #define WF_PACK_MAX_IMAGES     32
+/* 深睡/冷启动兜底:首帧 on_enter 时 SD/FS/解码器可能尚未就绪,加载失败后
+ * 低频重试(每 2 秒一次,最多 5 次);一旦成功立即停止,常态零额外开销。 */
+#define WF_LOAD_RETRY_TICKS    2
+#define WF_LOAD_RETRY_MAX      5
 
 static lv_obj_t *_wf_bg_img = NULL;
 static char **_wf_paths = NULL;      /* 当前包内图片完整路径(堆分配) */
 static int _wf_count = 0;
 static int _wf_index = 0;
 static char _wf_shown_path[COS_FS_PATH_MAX]; /* 当前已显示图片路径(用于释放旧缓存) */
+static bool _wf_want_pack = false;   /* 配置中是否选择了图片包 */
+static int _wf_retry_ticks = 0;      /* 距下次兜底重试的秒数,0=不重试 */
+static int _wf_retry_left = WF_LOAD_RETRY_MAX;
 
 static void _wf_free_pack(void);
 static void _wf_show_current(void);
@@ -389,28 +396,36 @@ static void _wf_show_current(void)
 static void _wf_load_pack(void)
 {
     _wf_free_pack();
+    _wf_want_pack = false;
 
     if (!_wf_bg_img || !lv_obj_is_valid(_wf_bg_img))
-        return;
+        goto done;
 
     /* SD 卡不可用 / 未选择图片包: 不展示背景,保持纯文字表盘 */
     char *sel = cos_config_get_string(COS_CONFIG_KEY_WATCHFACE_PACK_STR, "");
     if (!sel || sel[0] == '\0')
     {
+        COS_LOG_D("carousel: no pack selected (sdcard unavailable or empty config)");
         if (sel)
             cos_free(sel);
-        return;
+        goto done;
     }
+    _wf_want_pack = true;
+    COS_LOG_I("carousel: load pack '%s'", sel);
 
     char pack_dir[COS_FS_PATH_MAX];
     int pn = snprintf(pack_dir, sizeof(pack_dir), "%s/%s", WF_PACK_DIR, sel);
     cos_free(sel);
     if (pn <= 0 || (size_t)pn >= sizeof(pack_dir) || !cos_storage_is_dir(pack_dir))
-        return;
+    {
+        /* 冷启动早期 SD 可能尚未就绪:保留 want,交给兜底重试 */
+        COS_LOG_W("carousel: pack dir not ready: %s", pack_dir);
+        goto done;
+    }
 
     _wf_paths = (char **)cos_malloc_zeroed(sizeof(char *) * WF_PACK_MAX_IMAGES);
     if (!_wf_paths)
-        return;
+        goto done;
 
     /* 1) manifest.json 中的 images 数组(按清单顺序) */
     char mpath[COS_FS_PATH_MAX];
@@ -459,13 +474,31 @@ static void _wf_load_pack(void)
 
     if (_wf_count == 0)
     {
+        COS_LOG_W("carousel: pack dir readable but no images yet: %s", pack_dir);
         cos_free(_wf_paths);
         _wf_paths = NULL;
-        return;
+        goto done;
     }
 
     _wf_index = 0;
     _wf_show_current();
+    COS_LOG_I("carousel: %d image(s) ready", _wf_count);
+
+done:
+    /* 冷启动兜底:尚未显示背景时安排有限次低频重试,每次重新读配置。
+     * 覆盖两种时序:(1) 配置在冷启动早期尚未可读;(2) SD/解码器未就绪。
+     * 成功显示后立即清零停止;未选包也最多重试 5 次(约 10s),之后永久停止。 */
+    if (_wf_count == 0 && _wf_retry_left > 0)
+    {
+        _wf_retry_ticks = WF_LOAD_RETRY_TICKS;
+        COS_LOG_W("carousel: no background, schedule retry (%d left, want=%d)",
+                  _wf_retry_left, _wf_want_pack);
+    }
+    else
+    {
+        _wf_retry_ticks = 0;
+        _wf_retry_left = WF_LOAD_RETRY_MAX;
+    }
 }
 
 static void _builtin_time_update_cb(lv_timer_t *timer)
@@ -516,6 +549,18 @@ static void _builtin_time_update_cb(lv_timer_t *timer)
             snprintf(buf, sizeof(buf), "%s", wd);
         }
         lv_label_set_text(sub_label, buf);
+    }
+
+    /* 深睡/冷启动兜底:首帧加载失败时,每秒递减,到点重试一次,
+     * 成功后 _wf_load_pack 会清零 ticks 并停止重试(常态无额外开销) */
+    if (_wf_retry_ticks > 0)
+    {
+        _wf_retry_ticks--;
+        if (_wf_retry_ticks == 0 && _wf_retry_left > 0)
+        {
+            _wf_retry_left--;
+            _wf_load_pack();
+        }
     }
 }
 

@@ -62,6 +62,15 @@ cos_usb_msc_err_t cos_usb_msc_drv_begin(void);
 bool cos_usb_msc_drv_mounted(void);
 
 /**
+ * @brief USB 设备是否仍物理连接到主机(VBUS/总线状态)。
+ *
+ * 与 mounted() 的区别:mounted() 返回的是 TinyUSB 的配置态(cfg_num),
+ * 一次 USB bus reset(主机超时/恢复时常见)会把它短暂清零,不能据此判定"拔线"。
+ * 本函数基于底层物理连接状态,用于 App 区分"主机 reset"与"真正拔出"。
+ */
+bool cos_usb_msc_drv_connected(void);
+
+/**
  * @brief 退出 MSC:卸载 TinyUSB → 重新挂载 SD。
  * @return COS_USB_MSC_OK 或 COS_USB_MSC_ERR_REMOUNT。
  * @note 幂等;未进入时调用安全。
