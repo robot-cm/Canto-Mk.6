@@ -2,6 +2,12 @@
 
 基于 **Seeed Studio XIAO ESP32-S3**（ESP32-S3R8, 8MB Flash / 8MB PSRAM）与 **1.28" 圆形触摸 LCD（GC9A01, 240×240, RGB565）** 的轻量级微型设备系统。采用 LVGL 9 + JerryScript 脚本引擎：Core 与系统服务用 C 实现，可安装 App 以 JavaScript 编写并打包为 `.eapk` 置于 SD 卡；另有若干功能完整的原生 C App 直接编译进固件。
 
+## 使用演示
+
+https://github.com/user-attachments/assets/9976ee8d-ce73-4c48-807b-9488b6f8d0cd
+
+[▶ 若上方视频无法播放，可观看仓库内录屏（WebM，约 5 分钟）](docs/assets/usage_videos/%E5%BD%95%E5%B1%8F%202026-12-31%2017-53-35.webm)
+
 ## 硬件支持
 
 - XIAO ESP32-S3（普通版，非 Sense / Plus；**不使用**摄像头、麦克风、板载 SD）：Xtensa LX7 240MHz，8MB Flash + 8MB PSRAM（Octal）
