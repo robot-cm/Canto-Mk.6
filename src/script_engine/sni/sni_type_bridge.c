@@ -20,6 +20,8 @@
 /* Includes ---------------------------------------------------*/
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
+#include <string.h>
 #include "lvgl.h"
 #include "sni_types.h"
 #include "sni_context.h"
@@ -1001,45 +1003,11 @@ void sni_tb_unlink_sub_resource(void *sub_ptr, sni_type_t sub_type)
  * 动机: SD 文件名/外部文本含 GBK 等非 UTF-8 字节时,
  *       jerry_validate_string 断言失败 → Fatal 120。
  * ────────────────────────────────────────────────────────────── */
-char *sni_tb_utf8_sanitize_dup(const char *in)
+/* 单遍校验/转换: out == NULL 时只计算净化后的精确长度, 否则写入结果。
+ * 返回输出的字节数(不含结尾 '\0')。两次调用共享同一逻辑, 既省去原先的
+ * ASCII 预扫描, 又按精确长度分配, 避免纯 ASCII 时的 3 倍过度分配。 */
+static size_t _sni_sanitize_utf8(const char *in, size_t in_len, char *out)
 {
-    if (!in)
-    {
-        return NULL;
-    }
-
-    size_t in_len = strlen(in);
-
-    /* 快速路径: 纯 ASCII 无需处理 */
-    bool need = false;
-    for (size_t i = 0; i < in_len; i++)
-    {
-        if ((unsigned char)in[i] >= 0x80)
-        {
-            need = true;
-            break;
-        }
-    }
-    if (!need)
-    {
-        /* 用 cos 分配器复制,与调用方 cos_free 释放契约一致。
-         * 此前用 libc strdup → cos_free 识别为 foreign 拒绝释放 → 每次
-         * C→JS 字符串转换都泄漏一份 (internal RAM 持续下降)。 */
-        char *dup = (char *)cos_malloc_core(in_len + 1);
-        if (dup)
-        {
-            memcpy(dup, in, in_len + 1);
-        }
-        return dup;
-    }
-
-    /* 最坏情况: 每字节都替换为 U+FFFD(3 字节) */
-    char *out = (char *)cos_malloc_core(in_len * 3 + 1);
-    if (!out)
-    {
-        return NULL;
-    }
-
     size_t o = 0;
     size_t i = 0;
     while (i < in_len)
@@ -1048,7 +1016,8 @@ char *sni_tb_utf8_sanitize_dup(const char *in)
 
         if (c < 0x80)
         {
-            out[o++] = (char)c;
+            if (out) out[o] = (char)c;
+            o++;
             i++;
             continue;
         }
@@ -1071,9 +1040,18 @@ char *sni_tb_utf8_sanitize_dup(const char *in)
         else if ((c & 0xF8) == 0xF0)
         {
             /* 4 字节 UTF-8: CESU-8 不合法, 整个序列替换为单个 U+FFFD */
-            out[o++] = (char)0xEF;
-            out[o++] = (char)0xBF;
-            out[o++] = (char)0xBD;
+            extra = -1;
+        }
+
+        if (extra == -1)
+        {
+            if (out)
+            {
+                out[o] = (char)0xEF;
+                out[o + 1] = (char)0xBF;
+                out[o + 2] = (char)0xBD;
+            }
+            o += 3;
             size_t skip = 1;
             while (skip <= 3 && i + skip < in_len && ((unsigned char)in[i + skip] & 0xC0) == 0x80)
             {
@@ -1082,61 +1060,69 @@ char *sni_tb_utf8_sanitize_dup(const char *in)
             i += skip;
             continue;
         }
-        else
-        {
-            /* 非法首字节 (0x80-0xBF 孤立续字节 / 0xF8-0xFF) */
-            extra = 0;
-        }
 
-        if (extra == 0)
+        bool ok = (extra > 0) && (i + (size_t)extra < in_len);
+        if (ok)
         {
-            out[o++] = (char)0xEF;
-            out[o++] = (char)0xBF;
-            out[o++] = (char)0xBD;
-            i++;
-            continue;
-        }
-
-        /* 截断序列: 只剩首字节, 续字节不足 */
-        if (i + extra >= in_len)
-        {
-            out[o++] = (char)0xEF;
-            out[o++] = (char)0xBF;
-            out[o++] = (char)0xBD;
-            i++;
-            continue;
-        }
-
-        /* 校验续字节 */
-        bool ok = true;
-        for (int k = 1; k <= extra; k++)
-        {
-            unsigned char cc = (unsigned char)in[i + k];
-            if ((cc & 0xC0) != 0x80)
+            for (int k = 1; k <= extra; k++)
             {
-                ok = false;
-                break;
+                unsigned char cc = (unsigned char)in[i + k];
+                if ((cc & 0xC0) != 0x80)
+                {
+                    ok = false;
+                    break;
+                }
+                cp = (cp << 6) | (cc & 0x3F);
             }
-            cp = (cp << 6) | (cc & 0x3F);
+            if (ok && cp < min_cp)
+                ok = false; /* 非法续字节或 overlong 编码 */
         }
 
-        if (!ok || cp < min_cp)
+        if (!ok)
         {
-            /* 非法续字节或 overlong 编码 */
-            out[o++] = (char)0xEF;
-            out[o++] = (char)0xBF;
-            out[o++] = (char)0xBD;
+            if (out)
+            {
+                out[o] = (char)0xEF;
+                out[o + 1] = (char)0xBF;
+                out[o + 2] = (char)0xBD;
+            }
+            o += 3;
             i++;
             continue;
         }
 
         /* 合法 2/3 字节序列: 原样复制 */
-        memcpy(&out[o], &in[i], (size_t)extra + 1);
-        o += (size_t)extra + 1;
-        i += (size_t)extra + 1;
+        size_t seq = (size_t)extra + 1;
+        if (out) memcpy(&out[o], &in[i], seq);
+        o += seq;
+        i += seq;
+    }
+    return o;
+}
+
+char *sni_tb_utf8_sanitize_dup(const char *in)
+{
+    if (!in)
+    {
+        return NULL;
     }
 
-    out[o] = '\0';
+    size_t in_len = strlen(in);
+    /* 最坏情况 3*in_len: 防止长度计算与分配器内部头开销溢出 size_t */
+    if (in_len > (SIZE_MAX >> 2))
+    {
+        return NULL;
+    }
+
+    size_t out_len = _sni_sanitize_utf8(in, in_len, NULL);
+    /* 用 cos 分配器复制,与调用方 cos_free 释放契约一致, 并纳入内存追踪 */
+    char *out = (char *)cos_malloc(out_len + 1);
+    if (!out)
+    {
+        return NULL;
+    }
+    _sni_sanitize_utf8(in, in_len, out);
+    out[out_len] = '\0';
     return out;
 }
 

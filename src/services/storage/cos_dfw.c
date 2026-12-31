@@ -23,6 +23,7 @@
 typedef struct
 {
     char path[COS_FS_PATH_MAX];
+    size_t path_len;        /* 路径长度预筛选, 避免对不等长路径做 strcmp */
     uint8_t *data;
     size_t data_size;
 } cos_dfw_cache_t;
@@ -32,10 +33,11 @@ static cos_cqueue_t *cq = NULL;
 
 static cos_dfw_cache_t *_find_cache(const char *path)
 {
-    for (int i = 0; i < cos_cqueue_get_size(cq); i++)
+    size_t len = strlen(path);
+    for (size_t i = 0; i < cos_cqueue_get_size(cq); i++)
     {
         cos_dfw_cache_t *cache = cos_cqueue_peek(cq, i);
-        if (strcmp(cache->path, path) == 0)
+        if (cache->path_len == len && strcmp(cache->path, path) == 0)
         {
             return cache;
         }
@@ -81,6 +83,7 @@ bool cos_dfw_write(const char *path, const uint8_t *data, size_t data_size)
         COS_CHECK_PTR_RETURN_VAL(cache, false);
         strncpy(cache->path, path, COS_FS_PATH_MAX - 1);
         cache->path[COS_FS_PATH_MAX - 1] = '\0';
+        cache->path_len = strlen(cache->path);
         cache->data = cos_malloc(data_size + 1);
         if (!cache->data)
         {
@@ -113,8 +116,9 @@ uint8_t *cos_dfw_read(const char *path)
     if (cache)
     {
         COS_LOG_I("Cache found");
-        /* Keep the NUL terminator contract of cos_storage_read_file(). */
-        uint8_t *copy = cos_malloc_zeroed(cache->data_size + 1);
+        /* Keep the NUL terminator contract of cos_storage_read_file().
+         * Avoid zeroing the whole buffer before overwriting it with memcpy. */
+        uint8_t *copy = cos_malloc(cache->data_size + 1);
         if (!copy)
         {
             COS_LOG_E("Failed to allocate read copy");

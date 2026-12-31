@@ -61,6 +61,26 @@ void cos_pkg_free(script_pkg_t *pkg)
     pkg->target_api_level = 0;
 }
 
+/* 头部字段在文件中连续排布(0 .. COS_PKG_TABLE_OFFSET), 单次顺序读取即可,
+ * 取代原来 8 次 seek + 8 次 read。可被 cos_pkg_read_header 与
+ * cos_pkg_mgr_unpack 复用, 后者无需再重复打开包文件。 */
+typedef char _pkg_header_layout_chk[(sizeof(cos_pkg_header_t) == COS_PKG_TABLE_OFFSET) ? 1 : -1];
+
+static cos_result_t _pkg_read_header_fp(cos_file_t fp, cos_pkg_header_t *header)
+{
+    memset(header, 0, sizeof(cos_pkg_header_t));
+    if (cos_storage_file_seek(fp, COS_PKG_MAGIC_OFFSET) != COS_OK
+        || cos_storage_file_read(fp, header, COS_PKG_TABLE_OFFSET) != COS_PKG_TABLE_OFFSET)
+    {
+        COS_LOG_E("Failed to read package header");
+        return COS_ERR_FILE_ERROR;
+    }
+    header->pkg_name[COS_PKG_NAME_LEN_MAX - 1] = '\0';
+    header->pkg_id[COS_PKG_ID_LEN_MAX - 1] = '\0';
+    header->pkg_version[COS_PKG_VERSION_LEN_MAX - 1] = '\0';
+    return COS_OK;
+}
+
 cos_result_t cos_pkg_read_header(const char *pkg_path, cos_pkg_header_t *header)
 {
     // Validate input parameters
@@ -85,83 +105,13 @@ cos_result_t cos_pkg_read_header(const char *pkg_path, cos_pkg_header_t *header)
         return COS_ERR_FILE_ERROR;
     }
 
-    // Initialize header with zeros
-    memset(header, 0, sizeof(cos_pkg_header_t));
-
-    // Read magic number
-    if (cos_storage_file_seek(fp, COS_PKG_MAGIC_OFFSET) != COS_OK || cos_storage_file_read(fp, header->magic, 4) != 4)
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read magic number");
-        return COS_ERR_FILE_ERROR;
-    }
-
-    // Read package name
-    if (cos_storage_file_seek(fp, COS_PKG_NAME_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, header->pkg_name, COS_PKG_NAME_LEN_MAX) != COS_PKG_NAME_LEN_MAX)
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read package name");
-        return COS_ERR_FILE_ERROR;
-    }
-    header->pkg_name[COS_PKG_NAME_LEN_MAX - 1] = '\0';
-
-    // Read package ID
-    if (cos_storage_file_seek(fp, COS_PKG_ID_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, header->pkg_id, COS_PKG_ID_LEN_MAX) != COS_PKG_ID_LEN_MAX)
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read package id");
-        return COS_ERR_FILE_ERROR;
-    }
-    header->pkg_id[COS_PKG_ID_LEN_MAX - 1] = '\0';
-
-    // Read package version
-    if (cos_storage_file_seek(fp, COS_PKG_VERSION_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, header->pkg_version, COS_PKG_VERSION_LEN_MAX) != COS_PKG_VERSION_LEN_MAX)
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read package version");
-        return COS_ERR_FILE_ERROR;
-    }
-    header->pkg_version[COS_PKG_VERSION_LEN_MAX - 1] = '\0';
-
-    // Read min_api_level
-    if (cos_storage_file_seek(fp, COS_PKG_MIN_API_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, &header->min_api_level, sizeof(uint16_t)) != sizeof(uint16_t))
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read min_api_level");
-        return COS_ERR_FILE_ERROR;
-    }
-
-    // Read target_api_level
-    if (cos_storage_file_seek(fp, COS_PKG_TARGET_API_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, &header->target_api_level, sizeof(uint16_t)) != sizeof(uint16_t))
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read target_api_level");
-        return COS_ERR_FILE_ERROR;
-    }
-
-    // Read file_count
-    if (cos_storage_file_seek(fp, COS_PKG_FILE_COUNT_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, &header->file_count, sizeof(uint32_t)) != sizeof(uint32_t))
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read file count");
-        return COS_ERR_FILE_ERROR;
-    }
-
-    // Read reserved field
-    if (cos_storage_file_seek(fp, COS_PKG_RESERVED_OFFSET) != COS_OK
-        || cos_storage_file_read(fp, &header->reserved, sizeof(uint32_t)) != sizeof(uint32_t))
-    {
-        cos_storage_file_close(fp);
-        COS_LOG_E("Failed to read reserved field");
-        return COS_ERR_FILE_ERROR;
-    }
+    cos_result_t r = _pkg_read_header_fp(fp, header);
     cos_storage_file_close(fp);
+    if (r != COS_OK)
+    {
+        return r;
+    }
+
     COS_LOG_D("\n"
               "=============================\n"
               "Magic: %.4s | Pkg Name: %s | Pkg Version: %s\n"
@@ -250,9 +200,9 @@ cos_result_t cos_pkg_mgr_unpack(const char *pkg_path, const char *output_path, c
         return COS_ERR_FILE_ERROR;
     }
 
-    // Read package header
+    // Read package header from the already-open file (no second open / TOCTOU)
     cos_pkg_header_t header;
-    if (cos_pkg_read_header(pkg_path, &header) != COS_OK)
+    if (_pkg_read_header_fp(fp, &header) != COS_OK)
     {
         COS_LOG_E("Failed to read header");
         cos_storage_file_close(fp);

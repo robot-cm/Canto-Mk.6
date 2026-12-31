@@ -301,7 +301,7 @@ void cos_event_unsubscribe_with_obj(cos_event_code_t event_id, cos_event_cb_t cb
 
 void cos_event_post(cos_event_code_t event_id, void *param, lv_obj_t *obj)
 {
-    COS_LOG_I("Post event: [%d] (begin) depth=%d", (int)event_id, _broadcast_depth + 1);
+    COS_LOG_D("Post event: [%d] (begin) depth=%d", (int)event_id, _broadcast_depth + 1);
     _broadcast_depth++;
     bool local_list_was_modified = false;
     event_node_t *curr = _event_list_head;
@@ -345,7 +345,7 @@ void cos_event_post(cos_event_code_t event_id, void *param, lv_obj_t *obj)
         }
     }
 
-    COS_LOG_I("Post event: [%d] (end) depth=%d", (int)event_id, _broadcast_depth);
+    COS_LOG_D("Post event: [%d] (end) depth=%d", (int)event_id, _broadcast_depth);
 }
 
 void cos_event_cleanup_now(void)

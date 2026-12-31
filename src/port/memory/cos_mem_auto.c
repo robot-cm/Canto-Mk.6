@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "cos_port.h"
+#include "cos_core.h"
 #define COS_LOG_TAG "MemAuto"
 #include "cos_log.h"
 #include "cos_config.h"
@@ -44,6 +45,24 @@ typedef struct
 
 /* Variables --------------------------------------------------*/
 
+/* Throttle fallback warnings: once DRAM is exhausted these would fire on
+ * nearly every small allocation and flood the log / waste CPU on formatting. */
+static uint32_t s_fallback_log_tick = 0;
+#define COS_MEM_FALLBACK_LOG_INTERVAL_MS 2000
+
+static void _log_psram_fallback(size_t total, bool is_calloc)
+{
+    uint32_t now = cos_tick_get();
+    if (s_fallback_log_tick != 0
+        && (uint32_t)(now - s_fallback_log_tick) < COS_MEM_FALLBACK_LOG_INTERVAL_MS)
+    {
+        return;
+    }
+    s_fallback_log_tick = now;
+    COS_LOG_W("DRAM tight: %zuB %s fell back to PSRAM pool",
+              total, is_calloc ? "calloc" : "malloc");
+}
+
 /* Function Implementations -----------------------------------*/
 
 /* Pool choice for a requested size (below threshold -> internal DRAM FAST,
@@ -72,7 +91,7 @@ void *cos_malloc_core(size_t size)
         if (hdr)
         {
             got = COS_MEM_POOL_LARGE;
-            COS_LOG_W("DRAM tight: %zuB fell back to PSRAM pool", total);
+            _log_psram_fallback(total, false);
         }
     }
 
@@ -102,7 +121,7 @@ void *cos_malloc_zeroed_core(size_t size)
         {
             got = COS_MEM_POOL_LARGE;
             memset(hdr, 0, total);
-            COS_LOG_W("DRAM tight: %zuB calloc fell back to PSRAM pool", total);
+            _log_psram_fallback(total, true);
         }
     }
 

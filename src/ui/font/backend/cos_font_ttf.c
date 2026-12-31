@@ -47,6 +47,25 @@ static void _resolve_font_path(void)
 #endif
 /* Function Implementations -----------------------------------*/
 
+static void _font_destroy_all(void)
+{
+    if (font_large)
+    {
+        lv_tiny_ttf_destroy(font_large);
+        font_large = NULL;
+    }
+    if (font_medium)
+    {
+        lv_tiny_ttf_destroy(font_medium);
+        font_medium = NULL;
+    }
+    if (font_small)
+    {
+        lv_tiny_ttf_destroy(font_small);
+        font_small = NULL;
+    }
+}
+
 lv_font_t *cos_font_init(void)
 {
     if (_font_inited)
@@ -106,6 +125,9 @@ lv_font_t *cos_font_init(void)
     if (!font_large || !font_medium || !font_small)
     {
         COS_LOG_E("Some fonts failed to load!");
+        /* Release any partially created fonts before returning failure so a
+           later cos_font_reload() does not leak them. */
+        _font_destroy_all();
         return NULL;
     }
     else
@@ -126,22 +148,7 @@ void cos_font_deinit(void)
 
     COS_LOG_I("Font system deinit");
 
-    if (font_large)
-    {
-        lv_tiny_ttf_destroy(font_large);
-        font_large = NULL;
-    }
-    if (font_medium)
-    {
-        lv_tiny_ttf_destroy(font_medium);
-        font_medium = NULL;
-    }
-    if (font_small)
-    {
-        lv_tiny_ttf_destroy(font_small);
-        font_small = NULL;
-    }
-
+    _font_destroy_all();
     _font_inited = false;
 }
 

@@ -222,18 +222,22 @@ static int leap_month(int y)
 
 static int leap_days(int y)
 {
-    if (!leap_month(y))
+    if (y < 1900 || y > 2100 || !leap_month(y))
         return 0;
     return (s_lunar_info[y - 1900] & 0x10000) ? 30 : 29;
 }
 
 static int month_days_l(int y, int m)
 {
+    if (y < 1900 || y > 2100 || m < 1 || m > 12)
+        return 29;
     return (s_lunar_info[y - 1900] & (0x10000 >> m)) ? 30 : 29;
 }
 
 static int lunar_year_days(int y)
 {
+    if (y < 1900 || y > 2100)
+        return 0;
     uint32_t info = s_lunar_info[y - 1900];
     int sum = 348;
     for (uint32_t i = 0x8000; i > 0x8; i >>= 1)

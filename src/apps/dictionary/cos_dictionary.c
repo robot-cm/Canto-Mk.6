@@ -56,6 +56,7 @@
 #define DICT_VERSION        1
 #define DICT_HEADER_SIZE    76   /* GLOBAL_HEADER_FMT "<8sIIIQIIIIQQQQ" 实际 76 B */
 #define DICT_ENTRY_HEADER_SIZE 12
+#define DICT_BUCKET_HEADER_MIN 24  /* 字段读取到 b+20 (entry_start), 需 >=24 字节 */
 #define DICT_BUCKET_INDEX_ITEM 40
 #define DICT_BUCKET_HEADER_SIZE 28
 #define DICT_CHECKPOINT_HEADER 12
@@ -380,22 +381,24 @@ static bool _fill_result(const uint8_t *e, char *out, size_t cap)
 static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
 {
     const uint8_t *b = s_bucket_buf;
+    uint32_t dsize = s_cur_bucket_size;
 
-    /* bucket header */
-    if (memcmp(b, "BKT1", 4) != 0) {
-        COS_LOG_E("dict: bucket magic %.4s", (const char *)b);
+    /* bucket header: 校验最小长度后再读字段, 防止短桶越界读 */
+    if (dsize < DICT_BUCKET_HEADER_MIN || memcmp(b, "BKT1", 4) != 0) {
+        COS_LOG_E("dict: bad bucket head dsize=%u", (unsigned)dsize);
         return false;
     }
     uint32_t b_entry_count = _rd_u32(b + 8);
     uint32_t b_cp_count = _rd_u32(b + 12);
     uint32_t cp_start = _rd_u32(b + 16);
     uint32_t entry_start = _rd_u32(b + 20);
-    uint32_t dsize = s_cur_bucket_size;
     COS_LOG_D("dict: bkt entries=%u cps=%u cp_start=%u ent_start=%u dsize=%u",
               (unsigned)b_entry_count, (unsigned)b_cp_count,
               (unsigned)cp_start, (unsigned)entry_start, (unsigned)dsize);
 
-    if (cp_start + DICT_CHECKPOINT_HEADER > entry_start || entry_start > dsize) {
+    /* 防溢出的区间校验: entry_start <= dsize 且 [cp_start,cp_start+12] 落在 entry_start 内 */
+    if (entry_start > dsize || cp_start > entry_start
+        || (entry_start - cp_start) < DICT_CHECKPOINT_HEADER) {
         COS_LOG_E("dict: bad bucket layout");
         return false;
     }
@@ -407,7 +410,8 @@ static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
     uint32_t scanned = 0;
     while (off + DICT_CHECKPOINT_HEADER <= entry_start && scanned < b_cp_count) {
         uint16_t nlen = _rd_u16(b + off + 8);
-        if (off + DICT_CHECKPOINT_HEADER + nlen > entry_start) break;
+        if (off > entry_start || (entry_start - off) < DICT_CHECKPOINT_HEADER
+            || (size_t)nlen > (size_t)(entry_start - off - DICT_CHECKPOINT_HEADER)) break;
         /* checkpoint norm 是长度前缀字段、无 NUL 终止，必须按 nlen 截取再比较，
          * 否则会串读到下一个 checkpoint 头导致比较错乱 */
         char cns[DICT_NORM_CAP];
@@ -532,10 +536,12 @@ static bool _fuzzy_next(dict_fuzzy_t *fz, char *word, size_t word_cap,
             if (!_load_bucket(fz->bi)) { fz->done = true; return false; }
         }
         const uint8_t *b = s_bucket_buf;
-        if (memcmp(b, "BKT1", 4) != 0) { fz->done = true; return false; }
+        uint32_t dsize = s_cur_bucket_size;
+        if (dsize < DICT_BUCKET_HEADER_MIN || memcmp(b, "BKT1", 4) != 0) {
+            fz->done = true; return false;
+        }
         uint32_t b_entry_count = _rd_u32(b + 8);
         uint32_t entry_start = _rd_u32(b + 20);
-        uint32_t dsize = s_cur_bucket_size;
         if (entry_start > dsize) { fz->done = true; return false; }
 
         uint32_t eoff = entry_start + fz->eo;
@@ -669,7 +675,7 @@ static bool s_detail_mode;                  /* true = 详情/消息页(左滑回
 static void _show_idle(void);
 static void _show_msg(const char *msg);
 static void _show_result_ui(void);
-static void _render_result(const char *word, const char *phon, const char *rest);
+static void _render_result(const char *word, const char *phon, char *rest);
 static void _save_history(const char *word);
 static void _run_lookup(void);
 static void _render_search_list(void);
@@ -802,7 +808,7 @@ static void _add_row(const char *text, cos_font_size_t fs, uint32_t color, int *
     *y += lv_obj_get_height(lb) + 6;
 }
 
-static void _render_result(const char *word, const char *phon, const char *rest)
+static void _render_result(const char *word, const char *phon, char *rest)
 {
     s_fuzzy_mode = false;
     s_fuzzy_more = false;
@@ -870,7 +876,16 @@ static void _summary(const char *in, char *out, size_t out_cap, size_t max_chars
         if (chars >= max_chars) break;             /* 已满 max_chars 字 */
         unsigned char c = (unsigned char)in[i];
         size_t len = (c < 0x80) ? 1 : (c < 0xE0) ? 2 : (c < 0xF0) ? 3 : 4;
-        if (i + len >= out_cap - 1) break;         /* 缓冲余量不足 */
+        /* 按 in 中实际剩余字节截断: 结尾若出现被切断的多字节序列, 不得越过 NUL 读取 */
+        bool seq_ok = true;
+        for (size_t k = 1; k < len; k++) {
+            unsigned char cc = (unsigned char)in[i + k];
+            if (cc == '\0' || cc == '\n' || (cc & 0xC0) != 0x80) {
+                seq_ok = false;
+                break;
+            }
+        }
+        if (!seq_ok || i + len >= out_cap - 1) break;  /* 非法/截断序列或缓冲余量不足 */
         memcpy(out + i, in + i, len);
         i += len;
         chars++;
