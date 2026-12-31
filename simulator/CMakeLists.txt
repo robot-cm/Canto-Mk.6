@@ -50,6 +50,13 @@ set(CONDA_PREFIX $ENV{CONDA_PREFIX})
 if(EMSCRIPTEN)
     set(SDL2_LIBRARIES    "")
     set(SDL2_INCLUDE_DIRS "")
+    # -sUSE_SDL=2 原本只放在 target_link_options(仅链接期生效)。但 CI 是全新
+    # emsdk cache,SDL2 port 头(cache/sysroot/include/SDL2/SDL.h)需要 emcc 带
+    # -sUSE_SDL=2 才会安装;编译 lvgl 的 lv_sdl_*.c 时不带此标志,就会报
+    # 'SDL2/SDL.h' file not found(本地能过仅因 cache 已被旧构建填充)。
+    # 加到目录级编译选项:确保所有 .c(含 lvgl SDL 驱动)编译时都触发 SDL2 port
+    # 安装并将其头目录加入搜索路径,CI 无需安装宿主 libsdl2-dev。
+    add_compile_options(-sUSE_SDL=2)
 elseif(WIN32)
     # conda 的 SDL2Config.cmake 在 $CONDA_PREFIX/Library/cmake,
     # 同时提供 SDL2::SDL2 目标与 SDL2_* 兼容变量。
