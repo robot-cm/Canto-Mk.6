@@ -82,6 +82,14 @@ set PATH=%CONDA_PREFIX%\Library\bin;%PATH%
 simulator\build\cantomk6os_sim.exe
 ```
 
+> **SDL2-on-SDL3 说明（conda-forge 新版 sdl2 包）**：conda-forge 的 `SDL2.dll` 现在
+> 只是兼容层薄壳，启动时会再动态加载同目录 / PATH 上的 `SDL3.dll`；只带 `SDL2.dll`
+> 会弹 `Failed loading SDL3 library.` 错误框。CMake 的 POST_BUILD 已把
+> `SDL2.dll` + `SDL3.dll` 一并拷到 `simulator/build/`（exe 同目录），因此现在可以
+> 直接双击 / `simulator\run_sim.bat` 启动，无需再改 `PATH`。
+> 若 `PATH` 里是别的版本 SDL（例如 Downloads 里带独立 SDL2.dll 的旧版），exe 同目录
+> 的 DLL 优先被加载，不会被抢占。
+
 ## headless 自检（SDL_VIDEODRIVER=dummy，无需桌面）
 
 ```bash

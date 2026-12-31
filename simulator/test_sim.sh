@@ -243,10 +243,10 @@ grep -q "pass=24 fail=0" "$UIJS" \
   || bad "UI-JS 桥接自测存在失败断言"
 
 echo "-- Shell framework / IME --"
-# b9bf906 起 texthub eapk 不再打包(fc4dbc8)：干净 fs 是 7 个；旧 build 目录
-# fs 残留 texthub 目录则是 8。兼容两者。
-grep -qE "Loaded [78] installed apps" "$LOG" \
-  && ok "开机加载 7~8 个内置 app（com.cantomk6.*）" \
+# apps/ 现只剩 6 个 JS App(texthub 已移除,fcdbc8)；旧 build 目录的 fs 若残留
+# texthub 安装目录则为 7~8。兼容 6~8。
+grep -qE "Loaded [6-8] installed apps" "$LOG" \
+  && ok "开机加载 6~8 个内置 app（com.cantomk6.*）" \
   || bad "内置 app 加载数量异常"
 grep -qE "\[PluginMgr\] scan done: scanned=[1-9]" "$LOG" \
   && ok "Plugin Manager 开机扫描模拟 SD 发现 .eapk 包" \

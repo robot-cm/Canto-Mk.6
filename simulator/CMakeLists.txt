@@ -328,6 +328,36 @@ endif()
 # Winsock2 for the real network socket backend (src/services/network/cos_net_sock_sim.c)
 if(WIN32)
     target_link_libraries(cantomk6os_sim PRIVATE ws2_32)
+
+    # ── Windows 运行时 DLL 布防(免手动配 PATH) ──────────────────
+    # conda-forge 的 sdl2 包现为 SDL2-on-SDL3 兼容层:SDL2.dll 只是薄壳,
+    # 启动时再动态加载 SDL3.dll(缺失会弹 "Failed loading SDL3 library." 对话框)。
+    # 把 SDL2.dll + SDL3.dll 一起拷到 exe 同目录,双击/命令行可直接运行,
+    # 不再依赖 %CONDA_PREFIX%\Library\bin 在 PATH 上。
+    set(_SDL_RUNTIME_DIRS "")
+    if(CONDA_PREFIX)
+        list(APPEND _SDL_RUNTIME_DIRS "${CONDA_PREFIX}/Library/bin")
+    endif()
+    if(SDL2_DIR)
+        get_filename_component(_sdl2_bin "${SDL2_DIR}/../bin" ABSOLUTE)
+        list(APPEND _SDL_RUNTIME_DIRS "${_sdl2_bin}")
+    endif()
+    set(_SDL_RUNTIME_DLLS "")
+    foreach(_dll SDL2.dll SDL3.dll)
+        foreach(_dir ${_SDL_RUNTIME_DIRS})
+            if(EXISTS "${_dir}/${_dll}")
+                list(APPEND _SDL_RUNTIME_DLLS "${_dir}/${_dll}")
+                break()
+            endif()
+        endforeach()
+    endforeach()
+    if(_SDL_RUNTIME_DLLS)
+        add_custom_command(TARGET cantomk6os_sim POST_BUILD
+            COMMAND ${CMAKE_COMMAND} -E copy_if_different
+                ${_SDL_RUNTIME_DLLS} $<TARGET_FILE_DIR:cantomk6os_sim>
+            COMMENT "Staging SDL runtime DLLs next to cantomk6os_sim.exe"
+        )
+    endif()
 elseif(NOT EMSCRIPTEN)
     # Linux: src/port/critical/cos_port_critical_posix.c 与
     # src/port/file_system/cos_fs_port_posix.c 用 pthread;main.c 用 libm。
