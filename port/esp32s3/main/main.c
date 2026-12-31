@@ -76,6 +76,7 @@
 #include "cos_shell_framework.h"
 #include "cos_service_config.h" /* cos_config_get_bool / COS_CONFIG_KEY_DEV_MODE_BOOL */
 #include "cos_service_cc_snapshot.h" /* /sdcard/history/cc 四项设置快照 */
+#include "cos_service_relic.h"  /* Relic Services: blockonly 唤醒记录/轮询参数 */
 #include "cos_service_pm.h"     /* cos_pm_get_state():L1 Light Sleep / L2 待机判定 */
 #include "framework/activity/cos_activity.h" /* L2 待机前快照当前 UI(恢复用) */
 #include "framework/app/cos_app_list.h"     /* cos_app_list_get_last_launch_app_id */
@@ -841,6 +842,104 @@ RTC_DATA_ATTR static uint32_t s_poweroff_wake_secs   = 0;      /* 定时模式: 
 RTC_DATA_ATTR static uint8_t s_poweroff_hold_wakeups = 0;  /* 连续长按唤醒计数 */
 RTC_DATA_ATTR static uint32_t s_poweroff_wakes       = 0;
 
+/* ═══ Relic Services: blockonly 阶段的 RTC 记录与运行时参数 ═══
+ * BlockOnly(深睡轮询触摸 + 极简时钟)不加载完整系统,无法写 SD:
+ *   - 唤醒事件(仅看时间/进 App)记录到 RTC 环形缓冲,完整系统启动后由
+ *     cos_service_relic 排空并写入 /sdcard/history/relic/usage.json。
+ *   - 触屏轮询周期(fast/slow/slow_after)由 Relic 在完整系统启动时按
+ *     extern.json 规则写入这里(0 = 用编译期默认值),跨深睡保留,供
+ *     board_poweroff_poll/board_poweroff_enter_deep_sleep 直接读取。 */
+#define RELIC_RTC_RING_SIZE 32
+RTC_DATA_ATTR static cos_relic_wake_event_t s_relic_rtc_ring[RELIC_RTC_RING_SIZE];
+RTC_DATA_ATTR static uint32_t s_relic_rtc_head  = 0; /* 下一个写入位置 */
+RTC_DATA_ATTR static uint32_t s_relic_rtc_count = 0; /* 有效事件数 */
+RTC_DATA_ATTR static uint32_t s_relic_blockonly_fast_ms    = 0;
+RTC_DATA_ATTR static uint32_t s_relic_blockonly_slow_ms    = 0;
+RTC_DATA_ATTR static uint32_t s_relic_blockonly_slow_after = 0;
+
+static uint32_t _relic_blockonly_fast_ms(void)
+{
+    return s_relic_blockonly_fast_ms ? s_relic_blockonly_fast_ms
+                                     : (uint32_t)(POWEROFF_WAKEUP_PERIOD_US / 1000);
+}
+
+static uint32_t _relic_blockonly_slow_ms(void)
+{
+    return s_relic_blockonly_slow_ms ? s_relic_blockonly_slow_ms
+                                     : (uint32_t)(POWEROFF_WAKEUP_PERIOD_SLOW_US / 1000);
+}
+
+static uint32_t _relic_blockonly_slow_after(void)
+{
+    return s_relic_blockonly_slow_after ? s_relic_blockonly_slow_after
+                                        : (uint32_t)POWEROFF_SLOW_AFTER_WAKES;
+}
+
+/* 记录一次 blockonly 唤醒事件(RTC 内存,不写 SD) */
+static void _relic_rtc_push_event(uint8_t kind)
+{
+    cos_relic_wake_event_t ev;
+    memset(&ev, 0, sizeof(ev));
+    cos_dev_time_t *td = cos_dev_time_get_instance();
+    if (td && td->ops && td->ops->get_datetime)
+    {
+        cos_datetime_t dt = td->ops->get_datetime();
+        ev.year  = dt.year;
+        ev.month = dt.month;
+        ev.day   = dt.day;
+        ev.hour  = dt.hour;
+        ev.min   = dt.min;
+        ev.dow   = (uint8_t)(dt.day_of_week % 7);
+    }
+    ev.kind = kind;
+
+    s_relic_rtc_ring[s_relic_rtc_head] = ev;
+    s_relic_rtc_head = (s_relic_rtc_head + 1u) % RELIC_RTC_RING_SIZE;
+    if (s_relic_rtc_count < RELIC_RTC_RING_SIZE)
+        s_relic_rtc_count++;
+}
+
+/* 把最近一条事件类型改为 APP(极简时钟 5 击 → 完整系统使用 App) */
+static void _relic_rtc_set_last_kind(uint8_t kind)
+{
+    if (s_relic_rtc_count == 0)
+        return;
+    uint32_t last = (s_relic_rtc_head + RELIC_RTC_RING_SIZE - 1u) % RELIC_RTC_RING_SIZE;
+    s_relic_rtc_ring[last].kind = kind;
+}
+
+/* 排空 RTC 唤醒事件(供 cos_service_relic 在完整系统启动时调用) */
+uint32_t cos_board_relic_drain_rtc_events(cos_relic_wake_event_t *out, uint32_t max_events)
+{
+    if (!out || max_events == 0 || s_relic_rtc_count == 0)
+        return 0;
+    uint32_t n = s_relic_rtc_count < max_events ? s_relic_rtc_count : max_events;
+    uint32_t start = (s_relic_rtc_head + RELIC_RTC_RING_SIZE - s_relic_rtc_count) % RELIC_RTC_RING_SIZE;
+    for (uint32_t i = 0; i < n; i++)
+        out[i] = s_relic_rtc_ring[(start + i) % RELIC_RTC_RING_SIZE];
+    s_relic_rtc_count -= n;
+    return n;
+}
+
+/* 保存 Relic 规则计算出的 blockonly 轮询参数(0 = 默认值) */
+void cos_board_relic_set_blockonly_params(uint32_t fast_ms, uint32_t slow_ms,
+                                          uint32_t slow_after_wakes)
+{
+    s_relic_blockonly_fast_ms = fast_ms;
+    s_relic_blockonly_slow_ms = slow_ms;
+    s_relic_blockonly_slow_after = slow_after_wakes;
+    ESP_LOGI(TAG, "Relic: blockonly poll params fast=%u ms slow=%u ms slow_after=%u (0=default)",
+             (unsigned)fast_ms, (unsigned)slow_ms, (unsigned)slow_after_wakes);
+}
+
+/* 本次完整启动的唤醒类型(Relic 规则 when.wake 使用) */
+uint8_t cos_board_relic_get_wake_kind(void)
+{
+    if (s_standby_boot_restore)
+        return COS_RELIC_WAKE_APP;
+    return COS_RELIC_WAKE_MANUAL;
+}
+
 /* L1 实时状态(普通 static:Light Sleep 不重启;Deep Sleep 重启后自然复位) */
 static int64_t s_l1_last_act_us = 0; /* 最后触摸/活动时刻(esp_timer us);超过 guard 才进 Light Sleep */
 
@@ -929,7 +1028,7 @@ static void board_poweroff_enter_deep_sleep(void)
              s_poweroff_timed ? "timed, one-shot until deadline" : "touch hold-to-boot");
     if (!s_poweroff_timed)
         ESP_LOGI(TAG, "  wake every %u ms to poll touch (hold to boot)",
-                 (unsigned)(POWEROFF_WAKEUP_PERIOD_US / 1000));
+                 (unsigned)_relic_blockonly_fast_ms());
 
     s_poweroff_pending      = true;
     s_poweroff_hold_wakeups = 0;
@@ -968,7 +1067,7 @@ static void board_poweroff_enter_deep_sleep(void)
      * (零中途唤醒,零微闪)。不依赖 esp_rtc_get_time_us() 的深睡连续
      * 性(唤醒后时基可能未恢复,曾导致"永远没到点"死循环不开机),
      * 按秒数设置 RTC 定时器一次睡满,唤醒即由 poll 判定开机。 */
-    uint64_t period_us = POWEROFF_WAKEUP_PERIOD_US;
+    uint64_t period_us = (uint64_t)_relic_blockonly_fast_ms() * 1000ULL;
     if (s_poweroff_timed)
     {
         period_us = (uint64_t)s_poweroff_wake_secs * 1000000ULL;
@@ -1055,10 +1154,11 @@ static void board_poweroff_poll(void)
         return;  /* 继续正常启动 */
     }
 
-    /* 再睡:长时间无触摸自动降频(刚关机响应快,长时间待机更省电) */
-    uint64_t period_us = POWEROFF_WAKEUP_PERIOD_US;
-    if (s_poweroff_wakes >= POWEROFF_SLOW_AFTER_WAKES)
-        period_us = POWEROFF_WAKEUP_PERIOD_SLOW_US;
+    /* 再睡:长时间无触摸自动降频(刚关机响应快,长时间待机更省电);
+     * 周期可由 Relic 规则在完整系统启动时动态调整(见 cos_board_relic_set_blockonly_params) */
+    uint64_t period_us = (uint64_t)_relic_blockonly_fast_ms() * 1000ULL;
+    if (s_poweroff_wakes >= _relic_blockonly_slow_after())
+        period_us = (uint64_t)_relic_blockonly_slow_ms() * 1000ULL;
     ESP_LOGI(TAG, "Power off: no boot yet (hold=%u), sleep %u ms (wake #%u)",
              (unsigned)s_poweroff_hold_wakeups,
              (unsigned)(period_us / 1000),
@@ -1146,6 +1246,8 @@ static void board_standby_enter_deep_sleep(void)
 
     /* L2 待机同样是深睡:先把四项设置固化到 SD(无卡则空操作) */
     cos_cc_snapshot_capture_now();
+    /* Relic: 深睡前把脏使用记录落盘(完整系统上下文;blockonly 阶段无此机会) */
+    cos_service_relic_flush();
 
     s_standby_pending      = true;  /* 唤醒后:长按 → 极简时钟,5 击才进主系统 */
     s_standby_boot_restore = false; /* 5 击在 gate 内部再置位 */
@@ -1177,6 +1279,10 @@ static void board_standby_clock_gate(void)
     ESP_LOGI(TAG, "Standby: long-press wake -> minimal clock %u ms "
              "(%u taps to fully boot)", (unsigned)BOARD_STANDBY_CLOCK_MS,
              (unsigned)BOARD_CLOCK_TAPS_TO_BOOT);
+
+    /* Relic: 记录一次"深睡唤醒仅看时间"事件到 RTC 内存(不写 SD)。
+     * 若随后 5 击进入完整系统,类型会被改为 APP。 */
+    _relic_rtc_push_event(COS_RELIC_WAKE_GLANCE);
 
     /* 周几:设备层 day_of_week 语义 1=MON..7=SUN(或 0=SUN..6=SAT),
      * v%7 在两种语义下都映射到"周日开头"表 → 稳定英文星期。 */
@@ -1258,6 +1364,8 @@ static void board_standby_clock_gate(void)
                 lv_obj_del(scr);
                 s_standby_pending      = false;
                 s_standby_boot_restore = true;  /* 主系统起来后恢复上次 UI */
+                /* Relic: 本次唤醒意图为"使用 App"(覆盖刚才的 glance 记录) */
+                _relic_rtc_set_last_kind(COS_RELIC_WAKE_APP);
                 ESP_LOGI(TAG, "Standby clock: %d taps -> fully boot "
                          "(restore '%s')", (int)BOARD_CLOCK_TAPS_TO_BOOT,
                          s_standby_restore_ui);

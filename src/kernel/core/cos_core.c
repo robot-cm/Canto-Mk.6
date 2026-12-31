@@ -30,6 +30,7 @@
 #include "cos_service_lock.h"
 #include "services/alarm/cos_service_alarm.h"
 #include "services/countdown/cos_service_countdown.h"
+#include "services/relic/cos_service_relic.h"
 #include "cos_app.h"
 #include "script_engine_core.h"
 #include "spm.h"
@@ -335,6 +336,10 @@ void cos_init(void)
     /* Plugin Manager: scan the SD card and register any new .eapk/.ewpk
      * packages. Idempotent; a missing SD card is not an error. */
     cos_plugin_manager_init();
+    /* Relic Services: 排空 RTC 唤醒事件 -> 合并 usage.json; 仅启动时加载
+     * /sdcard/relic/extern.json 并应用规则(App 排序 / L2 待机阈值 / blockonly 轮询)。
+     * 需晚于 time/config/storage/app/plugin_manager, 早于 UI 创建。 */
+    cos_service_relic_init();
     cos_overlay_layer_init();
     cos_bg_indicator_init();
     cos_app_header_init();

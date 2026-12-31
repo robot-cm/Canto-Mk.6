@@ -59,6 +59,18 @@ void cos_app_handle_script_error(cos_script_error_type_t error_type,
  * @return cos_result_t
  */
 cos_result_t cos_app_order_move(const char *app_id, size_t new_index);
+
+/**
+ * @brief Rebuild the app_order array from an explicit id list
+ *
+ * ids existing in the current app_order are placed at the front in the given
+ * order; all remaining apps keep their original relative order. Persists the
+ * result to config only when the order actually changes.
+ * @param ordered_ids Desired prefix order (may be NULL when count == 0)
+ * @param count Number of ids in ordered_ids
+ * @return cos_result_t
+ */
+cos_result_t cos_app_order_rebuild(const char *const *ordered_ids, size_t count);
 /**
  * @brief Get the number of currently installed apps
  */

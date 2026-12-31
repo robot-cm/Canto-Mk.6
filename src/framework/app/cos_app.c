@@ -398,6 +398,78 @@ cos_result_t cos_app_order_move(const char *app_id, size_t new_index)
     return _cos_app_order_save();
 }
 
+static bool _json_array_contains_str(const cJSON *array, const char *id)
+{
+    const cJSON *it = NULL;
+    cJSON_ArrayForEach(it, array)
+    {
+        if (cJSON_IsString(it) && strcmp(it->valuestring, id) == 0)
+            return true;
+    }
+    return false;
+}
+
+cos_result_t cos_app_order_rebuild(const char *const *ordered_ids, size_t count)
+{
+    if (!app_order_json || !ordered_ids || count == 0)
+        return COS_FAILED;
+
+    size_t array_size = cJSON_GetArraySize(app_order_json);
+    if (array_size == 0)
+        return COS_OK;
+
+    cJSON *new_array = cJSON_CreateArray();
+    if (!new_array)
+        return COS_FAILED;
+
+    /* 1. 前缀: 按给定顺序放入当前 app_order 中存在的 id(去重) */
+    for (size_t i = 0; i < count; i++)
+    {
+        const char *id = ordered_ids[i];
+        if (!id || !id[0])
+            continue;
+        bool dup = false;
+        cJSON *it = NULL;
+        cJSON_ArrayForEach(it, new_array)
+        {
+            if (cJSON_IsString(it) && strcmp(it->valuestring, id) == 0)
+            {
+                dup = true;
+                break;
+            }
+        }
+        if (dup)
+            continue;
+        if (!_json_array_contains_str(app_order_json, id))
+            continue;
+        cJSON_AddItemToArray(new_array, cJSON_CreateString(id));
+    }
+
+    /* 2. 其余保持原相对顺序 */
+    cJSON *cur = NULL;
+    cJSON_ArrayForEach(cur, app_order_json)
+    {
+        if (!cJSON_IsString(cur))
+            continue;
+        bool used = false;
+        cJSON *it = NULL;
+        cJSON_ArrayForEach(it, new_array)
+        {
+            if (cJSON_IsString(it) && strcmp(it->valuestring, cur->valuestring) == 0)
+            {
+                used = true;
+                break;
+            }
+        }
+        if (!used)
+            cJSON_AddItemToArray(new_array, cJSON_CreateString(cur->valuestring));
+    }
+
+    cJSON_Delete(app_order_json);
+    app_order_json = new_array;
+    return _cos_app_order_save();
+}
+
 uint32_t cos_app_get_installed(void)
 {
     return app_list.size;

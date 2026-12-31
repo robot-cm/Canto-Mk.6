@@ -39,6 +39,7 @@
 #include "framework/watchface/cos_watchface.h"
 #include "cos_service_display.h"
 #include "cos_service_cc_snapshot.h" /* cc:控制中心设置快照诊断 */
+#include "cos_service_relic.h"       /* relic: 习惯记录/规则引擎诊断 */
 #include "cos_prof.h"               /* prof:一站式性能诊断 */
 #include "lvgl.h"
 #ifdef COS_PLATFORM_ESP32
@@ -90,6 +91,7 @@ static void cmd_power(cos_shell_output_cb_t out, void *user, int argc, char **ar
 static void cmd_wos(cos_shell_output_cb_t out, void *user, int argc, char **argv);
 static void cmd_prof(cos_shell_output_cb_t out, void *user, int argc, char **argv);
 static void cmd_cc(cos_shell_output_cb_t out, void *user, int argc, char **argv);
+static void cmd_relic(cos_shell_output_cb_t out, void *user, int argc, char **argv);
 
 static void shell_log_cb(const char *line, void *user);
 
@@ -147,6 +149,7 @@ static const cos_shell_cmd_t s_cmds[] =
     {"wos",     "wos <list|open <id>|close|status|notify>  (WOS UI framework)", cmd_wos},
     {"prof",    "prof [-t ms] [-n frames] | prof status | prof reset", cmd_prof},
     {"cc",      "cc <show|save|load>  (/sdcard/history/cc settings snapshot)", cmd_cc},
+    {"relic",   "relic <status|reload|save|reset>  (habit/rule engine)", cmd_relic},
 };
 
 static void cmd_launcher(cos_shell_output_cb_t out, void *user, int argc, char **argv)
@@ -247,6 +250,51 @@ static void cmd_cc(cos_shell_output_cb_t out, void *user, int argc, char **argv)
         return;
     }
     sh_out(out, user, "usage: cc <show|save|load>");
+}
+
+static void cmd_relic(cos_shell_output_cb_t out, void *user, int argc, char **argv)
+{
+    const char *sub = (argc > 1 && argv[1]) ? argv[1] : "status";
+
+    if (strcmp(sub, "status") == 0)
+    {
+        cos_relic_status_t st;
+        cos_service_relic_get_status(&st);
+        sh_out(out, user, "[relic] rules: %s (%u loaded, %u enabled)  path=%s",
+               st.rules_loaded ? "OK" : "defaults",
+               (unsigned)st.rule_count, (unsigned)st.enabled_rule_count,
+               COS_RELIC_RULES_PATH);
+        sh_out(out, user, "[relic] usage: apps=%u launches=%u seconds=%u  path=%s",
+               (unsigned)st.app_count, (unsigned)st.total_launches,
+               (unsigned)st.total_seconds, COS_RELIC_USAGE_PATH);
+        sh_out(out, user, "[relic] wake: glance=%u app=%u",
+               (unsigned)st.wake_glance, (unsigned)st.wake_app);
+        sh_out(out, user,
+               "[relic] l2_idle_ms=%u (0=default)  blockonly fast=%u slow=%u after=%u (0=default)",
+               (unsigned)st.l2_idle_ms, (unsigned)st.blockonly_fast_ms,
+               (unsigned)st.blockonly_slow_ms, (unsigned)st.blockonly_slow_after);
+        return;
+    }
+    if (strcmp(sub, "reload") == 0)
+    {
+        bool ok = cos_service_relic_reload();
+        sh_out(out, user, "[relic] reload: %s (rules are normally loaded only at boot)",
+               ok ? "OK" : "no rules / failed");
+        return;
+    }
+    if (strcmp(sub, "save") == 0)
+    {
+        cos_service_relic_flush();
+        sh_out(out, user, "[relic] usage flush requested: %s", COS_RELIC_USAGE_PATH);
+        return;
+    }
+    if (strcmp(sub, "reset") == 0)
+    {
+        cos_service_relic_reset_usage();
+        sh_out(out, user, "[relic] usage reset");
+        return;
+    }
+    sh_out(out, user, "usage: relic <status|reload|save|reset>");
 }
 
 /* prof - one-shot performance profiler. `prof` samples for 3s (or -t/-n),

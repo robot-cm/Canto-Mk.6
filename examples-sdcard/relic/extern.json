@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "rules": [
+    {
+      "id": "late-night-sleep-soon",
+      "priority": 100,
+      "when": { "hour": [{ "from": 0, "to": 6 }] },
+      "then": {
+        "l2_idle_ms": 300000,
+        "blockonly": { "fast_ms": 16000, "slow_ms": 32000, "slow_after_wakes": 10 }
+      }
+    },
+    {
+      "id": "weekend-lighter-use",
+      "priority": 90,
+      "when": { "dow": [0, 6] },
+      "then": {
+        "l2_idle_ms": 900000,
+        "blockonly": { "fast_ms": 12000, "slow_ms": 24000 }
+      }
+    },
+    {
+      "id": "class-in-session-standby",
+      "priority": 80,
+      "when": {
+        "dow": [1, 2, 3, 4, 5],
+        "class_rel": [
+          { "class": 0, "anchor": "start", "from": 0, "to": 25 },
+          { "class": 1, "anchor": "start", "from": 0, "to": 45 }
+        ]
+      },
+      "then": {
+        "l2_idle_ms": 180000,
+        "blockonly": { "fast_ms": 12000, "slow_ms": 24000 }
+      }
+    },
+    {
+      "id": "near-class-end-glance",
+      "priority": 110,
+      "when": {
+        "dow": [1, 2, 3, 4, 5],
+        "class_rel": [
+          { "class": 0, "anchor": "end", "from": -5, "to": 0 },
+          { "class": 1, "anchor": "end", "from": -5, "to": 0 },
+          { "class": 2, "anchor": "end", "from": -5, "to": 0 },
+          { "class": 3, "anchor": "end", "from": -5, "to": 0 }
+        ]
+      },
+      "then": {
+        "blockonly": { "fast_ms": 4000, "slow_ms": 8000, "slow_after_wakes": 40 },
+        "app_order": { "order": ["com.cantomk6.alarm"] }
+      }
+    },
+    {
+      "id": "morning-study-order",
+      "priority": 70,
+      "when": {
+        "dow": [1, 2, 3, 4, 5],
+        "hour": [{ "from": 6, "to": 7 }],
+        "freq": { "scope": "hour", "bucket": 6, "metric": "ratio", "op": ">=", "value": 0.1 }
+      },
+      "then": {
+        "app_order": {
+          "order": ["com.cantomk6.calendar", "com.cantomk6.dictionary"],
+          "boost": { "com.cantomk6.notepad": 5 }
+        },
+        "l2_idle_ms": 900000
+      }
+    }
+  ]
+}

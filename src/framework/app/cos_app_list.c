@@ -15,6 +15,7 @@
 #define COS_LOG_TAG "AppList"
 #include "cos_log.h"
 #include "cos_app.h"
+#include "cos_service_relic.h"
 #include "cos_basic_widgets.h"
 #include "cos_pkg_mgr.h"
 #include "cos_image.h"
@@ -726,6 +727,7 @@ cos_result_t cos_app_launch_immediately(const char *app_id)
     {
         if (cos_sys_app_entry_list[sys_app_index])
         {
+            cos_service_relic_on_app_launch(app_id);
             cos_sys_app_entry_list[sys_app_index]();
             return COS_OK;
         }
@@ -737,6 +739,7 @@ cos_result_t cos_app_launch_immediately(const char *app_id)
     {
         if (cos_native_app_entry_list[native_app_index])
         {
+            cos_service_relic_on_app_launch(app_id);
             cos_native_app_entry_list[native_app_index]();
             return COS_OK;
         }
@@ -758,6 +761,7 @@ cos_result_t cos_app_launch_immediately(const char *app_id)
         _app_list_pop_to_app_list();
     }
 
+    cos_service_relic_on_app_launch(app_id);
     return _app_list_launch_script_app(app_id);
 }
 
