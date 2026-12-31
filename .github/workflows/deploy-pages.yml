@@ -1,0 +1,62 @@
+name: Deploy Web Simulator to GitHub Pages
+
+# 前置条件（仅仓库 owner/admin 需设置一次）：
+#   Settings → Pages → Build and deployment → Source 选 "GitHub Actions"
+# 设置后，每次 push 到 main 或手动 workflow_dispatch 都会自动部署单文件 index.html。
+# 地址：https://<owner>.github.io/<repo>/
+# 若仓库名不是 <owner>.github.io，页面处于子路径下；单文件 index.html 用相对路径/内联资源，可直接工作。
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3
+
+      - name: Setup Emscripten
+        uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: 7.0.5
+          actions-cache-folder: emsdk-cache
+
+      - name: Configure
+        run: emcmake cmake -S simulator -B build/sim-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/sim-web -j"$(nproc)"
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: build/sim-web/dist
+
+  deploy:
+    needs: build
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
