@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include "cJSON.h"
 #include "cos_storage_paths.h"
 #include "cos_image.h"
@@ -40,6 +41,34 @@
 /* Variables --------------------------------------------------*/
 
 /* Function Implementations -----------------------------------*/
+
+/* Keys whose values must never be written to logs (credentials, tokens...). */
+static bool _config_contains_nocase(const char *hay, const char *needle)
+{
+    if (!hay || !needle || needle[0] == '\0')
+        return false;
+    size_t nlen = strlen(needle);
+    for (const char *p = hay; *p; p++)
+    {
+        size_t i = 0;
+        while (i < nlen && p[i]
+               && tolower((unsigned char)p[i]) == tolower((unsigned char)needle[i]))
+            i++;
+        if (i == nlen)
+            return true;
+    }
+    return false;
+}
+
+static bool _config_key_is_secret(const char *key)
+{
+    return _config_contains_nocase(key, "password")
+        || _config_contains_nocase(key, "passwd")
+        || _config_contains_nocase(key, "passphrase")
+        || _config_contains_nocase(key, "pwd")
+        || _config_contains_nocase(key, "secret")
+        || _config_contains_nocase(key, "token");
+}
 
 static cos_result_t _cos_config_save_and_broadcast(cJSON *root)
 {
@@ -124,7 +153,8 @@ cos_result_t cos_config_set_string(const char *key, const char *value)
 {
     COS_CHECK_PTR_RETURN_VAL(key && value, COS_ERR_VAR_NULL);
 
-    COS_LOG_I("Try set \"%s\" = \"%s\"", key, value);
+    const char *log_value = _config_key_is_secret(key) ? "***" : value;
+    COS_LOG_I("Try set \"%s\" = \"%s\"", key, log_value);
 
     cJSON *root = NULL;
     cos_result_t lr = _config_load_for_set(&root);
@@ -141,7 +171,7 @@ cos_result_t cos_config_set_string(const char *key, const char *value)
 
     if (ret == COS_OK)
     {
-        COS_LOG_I("Successfully set config item: %s=%s", key, value);
+        COS_LOG_I("Successfully set config item: %s=%s", key, log_value);
     }
 
     return ret;

@@ -1015,11 +1015,12 @@ jerry_value_t sni_api_cos_fs_read(const jerry_call_info_t *call_info_p,
         return jerry_undefined();
     }
 
-    jerry_value_t ab = jerry_arraybuffer((jerry_length_t)sz);
+    size_t actual = (size_t)rd;
+    jerry_value_t ab = jerry_arraybuffer((jerry_length_t)actual);
     uint8_t *dst = jerry_arraybuffer_data(ab);
     if (dst)
     {
-        memcpy(dst, buf, (size_t)sz);
+        memcpy(dst, buf, actual);
     }
     cos_free(buf);
 
@@ -1118,18 +1119,95 @@ jerry_value_t sni_api_cos_app_open_files(const jerry_call_info_t *call_info_p,
 }
 
 /* ---- 笔记: cos.ime.open(callback) -> 系统输入页（键盘） ---- */
-typedef struct
+typedef struct sni_ime_ctx
 {
     jerry_value_t js_cb;
     sni_context_t *owner_ctx;
     uint8_t alive;
+    uint8_t cancelled;
+    struct sni_ime_ctx *next;
 } sni_ime_ctx_t;
+
+/* Pending IME requests, tracked so a script teardown can cancel them before
+ * the owning sni_context_t is freed. */
+static sni_ime_ctx_t *s_ime_pending = NULL;
+
+static void _sni_ime_release_js_cb(sni_ime_ctx_t *ctx)
+{
+    if (jerry_value_is_undefined(ctx->js_cb) || jerry_value_is_null(ctx->js_cb))
+    {
+        return;
+    }
+    if (script_engine_get_state() == SCRIPT_ENGINE_STATE_UNINITIALIZED)
+    {
+        ctx->js_cb = jerry_undefined();
+        return;
+    }
+    jerry_value_free(ctx->js_cb);
+    ctx->js_cb = jerry_undefined();
+}
+
+static void _sni_ime_list_remove(sni_ime_ctx_t *ctx)
+{
+    sni_ime_ctx_t **pp = &s_ime_pending;
+    while (*pp)
+    {
+        if (*pp == ctx)
+        {
+            *pp = ctx->next;
+            ctx->next = NULL;
+            return;
+        }
+        pp = &(*pp)->next;
+    }
+}
+
+/**
+ * Cancel pending cos.ime.open() requests bound to a script context that is
+ * being torn down. The request struct itself stays allocated until the input
+ * page delivers its close callback (which then only frees it, never calls
+ * into the dead JS realm).
+ */
+void sni_api_cos_ime_cancel_for_ctx(sni_context_t *ctx)
+{
+    if (!ctx)
+    {
+        return;
+    }
+    sni_ime_ctx_t *c = s_ime_pending;
+    while (c)
+    {
+        sni_ime_ctx_t *next = c->next;
+        if (c->owner_ctx == ctx)
+        {
+            c->cancelled = 1;
+            c->alive = 0;
+            c->owner_ctx = NULL;
+            _sni_ime_release_js_cb(c);
+            _sni_ime_list_remove(c);
+        }
+        c = next;
+    }
+}
 
 static void _sni_ime_close_cb(const char *text, cos_input_result_t result, void *user_data)
 {
     sni_ime_ctx_t *ctx = (sni_ime_ctx_t *)user_data;
-    if (!ctx || !ctx->alive)
+    if (!ctx)
     {
+        return;
+    }
+    _sni_ime_list_remove(ctx);
+    if (!ctx->alive || ctx->cancelled || !ctx->owner_ctx
+        || !sni_context_is_alive(ctx->owner_ctx)
+        || !ctx->owner_ctx->owner
+        || script_engine_get_state() == SCRIPT_ENGINE_STATE_UNINITIALIZED)
+    {
+        ctx->alive = 0;
+        ctx->cancelled = 1;
+        ctx->owner_ctx = NULL;
+        _sni_ime_release_js_cb(ctx);
+        cos_free(ctx);
         return;
     }
     ctx->alive = 0;
@@ -1147,7 +1225,7 @@ static void _sni_ime_close_cb(const char *text, cos_input_result_t result, void 
     }
     jerry_value_free(ret);
     jerry_value_free(js_text);
-    jerry_value_free(ctx->js_cb);
+    _sni_ime_release_js_cb(ctx);
     cos_free(ctx);
 }
 
@@ -1162,20 +1240,25 @@ jerry_value_t sni_api_cos_ime_open(const jerry_call_info_t *call_info_p,
         return sni_api_throw_error("Usage: ime.open(callback)");
     }
 
-    sni_ime_ctx_t *ctx = (sni_ime_ctx_t *)cos_malloc(sizeof(sni_ime_ctx_t));
+    sni_ime_ctx_t *ctx = (sni_ime_ctx_t *)cos_malloc_zeroed(sizeof(sni_ime_ctx_t));
     if (!ctx)
     {
         return sni_api_throw_error("Out of memory");
     }
-    memset(ctx, 0, sizeof(sni_ime_ctx_t));
+    ctx->js_cb = jerry_undefined();
     ctx->js_cb = jerry_value_copy(args_p[0]);
     ctx->owner_ctx = sni_cb_get_context();
     ctx->alive = 1;
+    ctx->next = s_ime_pending;
+    s_ime_pending = ctx;
 
     if (cos_input_page_open_with_callback(NULL, _sni_ime_close_cb, ctx) != COS_OK)
     {
+        _sni_ime_list_remove(ctx);
         ctx->alive = 0;
-        jerry_value_free(ctx->js_cb);
+        ctx->cancelled = 1;
+        ctx->owner_ctx = NULL;
+        _sni_ime_release_js_cb(ctx);
         cos_free(ctx);
         return sni_api_throw_error("Failed to open input page");
     }

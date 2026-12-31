@@ -20,6 +20,7 @@
 #include "cos_service_config.h"
 #include "cos_service_time.h"
 #include "cos_port.h" /* cos_fs_* file API (SD card) */
+#include "cos_port_critical.h"
 #if !COS_SIMULATOR
 #include "cos_net_wifi_esp32.h"
 #include "freertos/FreeRTOS.h"
@@ -50,6 +51,65 @@ static cos_wifi_t g_wifi = {0};
 static cos_wifi_ap_t  s_scan_cache[COS_NET_WIFI_SCAN_MAX];
 static uint32_t       s_scan_count = 0;
 static volatile bool  s_scan_busy  = false;
+
+/* Shared state (g_wifi / scan cache / history file) is touched by both the
+ * LVGL/UI task and the Wi-Fi worker task, so short critical sections guard
+ * every read-modify-write of that state. SD I/O and blocking radio calls are
+ * always performed outside the critical section. */
+static void _wifi_copy_str(char *dst, size_t dst_size, const char *src)
+{
+    if (!dst || dst_size == 0)
+        return;
+    if (!src)
+    {
+        dst[0] = '\0';
+        return;
+    }
+    strncpy(dst, src, dst_size - 1);
+    dst[dst_size - 1] = '\0';
+}
+
+static cos_wifi_state_t _wifi_get_state(void)
+{
+    cos_critical_ctx_t c = cos_critical_enter();
+    cos_wifi_state_t s = g_wifi.state;
+    cos_critical_leave(c);
+    return s;
+}
+
+static void _wifi_set_state(cos_wifi_state_t st)
+{
+    cos_critical_ctx_t c = cos_critical_enter();
+    g_wifi.state = st;
+    cos_critical_leave(c);
+}
+
+/* Serialize history-file read-modify-write between UI and worker tasks. */
+static volatile bool s_hist_busy = false;
+
+static bool _wifi_hist_acquire(void)
+{
+    for (int i = 0; i < 2000; i++)
+    {
+        cos_critical_ctx_t c = cos_critical_enter();
+        if (!s_hist_busy)
+        {
+            s_hist_busy = true;
+            cos_critical_leave(c);
+            return true;
+        }
+        cos_critical_leave(c);
+        cos_delay(1);
+    }
+    return false;
+}
+
+static void _wifi_hist_release(void)
+{
+    cos_critical_ctx_t c = cos_critical_enter();
+    s_hist_busy = false;
+    cos_critical_leave(c);
+}
 
 /* Static simulated AP table (simulator only) */
 #if COS_SIMULATOR
@@ -111,8 +171,15 @@ const char *cos_net_wifi_state_str(cos_wifi_state_t s)
     }
 }
 
-cos_wifi_state_t cos_net_wifi_state(void) { return g_wifi.state; }
-bool             cos_net_wifi_is_enabled(void) { return g_wifi.enabled; }
+cos_wifi_state_t cos_net_wifi_state(void) { return _wifi_get_state(); }
+
+bool cos_net_wifi_is_enabled(void)
+{
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool v = g_wifi.enabled;
+    cos_critical_leave(c);
+    return v;
+}
 
 cos_result_t cos_net_wifi_set_enabled(bool enabled)
 {
@@ -134,6 +201,7 @@ cos_result_t cos_net_wifi_set_enabled(bool enabled)
     }
 #endif
 
+    cos_critical_ctx_t c = cos_critical_enter();
     g_wifi.enabled = enabled;
     g_wifi.state = enabled ? COS_WIFI_IDLE : COS_WIFI_DISABLED;
     if (!enabled)
@@ -141,6 +209,7 @@ cos_result_t cos_net_wifi_set_enabled(bool enabled)
         g_wifi.ip[0] = '\0';
         g_wifi.rssi = 0;
     }
+    cos_critical_leave(c);
     return cos_config_set_bool(COS_NET_WIFI_KEY_ENABLED, enabled);
 }
 
@@ -148,26 +217,38 @@ cos_result_t cos_net_wifi_set_credentials(const char *ssid, const char *password
 {
     if (!g_wifi.initialized)
         cos_net_wifi_init();
+    cos_critical_ctx_t c = cos_critical_enter();
     if (ssid)
     {
-        strncpy(g_wifi.ssid, ssid, COS_NET_WIFI_SSID_MAX);
-        g_wifi.ssid[COS_NET_WIFI_SSID_MAX] = '\0';
+        _wifi_copy_str(g_wifi.ssid, sizeof(g_wifi.ssid), ssid);
     }
     if (password)
     {
-        strncpy(g_wifi.password, password, COS_NET_WIFI_PASS_MAX);
-        g_wifi.password[COS_NET_WIFI_PASS_MAX] = '\0';
+        _wifi_copy_str(g_wifi.password, sizeof(g_wifi.password), password);
     }
+    cos_critical_leave(c);
     return COS_OK;
 }
 
 cos_result_t cos_net_wifi_save(void)
 {
-    cos_result_t r = cos_config_set_bool(COS_NET_WIFI_KEY_ENABLED, g_wifi.enabled);
-    if (r == COS_OK) r = cos_config_set_bool(COS_NET_WIFI_KEY_AUTO, g_wifi.auto_connect);
-    if (r == COS_OK) r = cos_config_set_string(COS_NET_WIFI_KEY_SSID, g_wifi.ssid[0] ? g_wifi.ssid : "");
+    bool enabled;
+    bool auto_connect;
+    char ssid[COS_NET_WIFI_SSID_MAX + 1];
+    char password[COS_NET_WIFI_PASS_MAX + 1];
+
+    cos_critical_ctx_t c = cos_critical_enter();
+    enabled = g_wifi.enabled;
+    auto_connect = g_wifi.auto_connect;
+    _wifi_copy_str(ssid, sizeof(ssid), g_wifi.ssid);
+    _wifi_copy_str(password, sizeof(password), g_wifi.password);
+    cos_critical_leave(c);
+
+    cos_result_t r = cos_config_set_bool(COS_NET_WIFI_KEY_ENABLED, enabled);
+    if (r == COS_OK) r = cos_config_set_bool(COS_NET_WIFI_KEY_AUTO, auto_connect);
+    if (r == COS_OK) r = cos_config_set_string(COS_NET_WIFI_KEY_SSID, ssid);
     /* password persisted via silent setter so it never appears in plaintext logs */
-    if (r == COS_OK) r = cos_config_set_string_silent(COS_NET_WIFI_KEY_PASSWORD, g_wifi.password[0] ? g_wifi.password : "");
+    if (r == COS_OK) r = cos_config_set_string_silent(COS_NET_WIFI_KEY_PASSWORD, password);
     return r;
 }
 
@@ -176,12 +257,15 @@ cos_result_t cos_net_wifi_scan(cos_wifi_ap_t *out_aps,
 {
     if (!g_wifi.initialized)
         cos_net_wifi_init();
-    if (!g_wifi.enabled)
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool enabled = g_wifi.enabled;
+    cos_critical_leave(c);
+    if (!enabled)
         return COS_ERR_NET_NOT_CONNECTED; /* radio off */
     if (!out_aps || !out_count || max_aps == 0)
         return COS_ERR_VAR_NULL;
 
-    g_wifi.state = COS_WIFI_SCANNING;
+    _wifi_set_state(COS_WIFI_SCANNING);
 
 #if COS_SIMULATOR
     /* ---- SIM backend: return the fixed AP table (simulator only) ---- */
@@ -197,7 +281,7 @@ cos_result_t cos_net_wifi_scan(cos_wifi_ap_t *out_aps,
     /* ---- Real backend: ESP-IDF esp_wifi_* active scan ---- */
     if (cos_net_wifi_esp32_init() != ESP_OK)
     {
-        g_wifi.state = COS_WIFI_ERROR;
+        _wifi_set_state(COS_WIFI_ERROR);
         return COS_ERR_NET_SCAN;
     }
     uint32_t n = 0;
@@ -205,12 +289,12 @@ cos_result_t cos_net_wifi_scan(cos_wifi_ap_t *out_aps,
     *out_count = n;
     if (r != ESP_OK)
     {
-        g_wifi.state = COS_WIFI_ERROR;
+        _wifi_set_state(COS_WIFI_ERROR);
         return COS_ERR_NET_SCAN;
     }
 #endif /* COS_SIMULATOR */
 
-    g_wifi.state = g_wifi.enabled ? COS_WIFI_IDLE : COS_WIFI_DISABLED;
+    _wifi_set_state(enabled ? COS_WIFI_IDLE : COS_WIFI_DISABLED);
     return COS_OK;
 }
 
@@ -218,55 +302,74 @@ cos_result_t cos_net_wifi_connect(const char *ssid, const char *password)
 {
     if (!g_wifi.initialized)
         cos_net_wifi_init();
-    if (!g_wifi.enabled)
-        return COS_ERR_NET_NOT_CONNECTED;
 
-    const char *use_ssid = ssid ? ssid : (g_wifi.ssid[0] ? g_wifi.ssid : NULL);
-    if (!use_ssid || use_ssid[0] == '\0')
+    /* Snapshot credentials/state atomically so a concurrent UI update can
+     * never be observed half-written by the worker task. */
+    char use_ssid[COS_NET_WIFI_SSID_MAX + 1];
+    char use_pwd[COS_NET_WIFI_PASS_MAX + 1];
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool enabled = g_wifi.enabled;
+    if (ssid)
+        _wifi_copy_str(use_ssid, sizeof(use_ssid), ssid);
+    else
+        _wifi_copy_str(use_ssid, sizeof(use_ssid), g_wifi.ssid);
+    if (password)
+        _wifi_copy_str(use_pwd, sizeof(use_pwd), password);
+    else
+        _wifi_copy_str(use_pwd, sizeof(use_pwd), g_wifi.password);
+    cos_critical_leave(c);
+
+    if (!enabled)
+        return COS_ERR_NET_NOT_CONNECTED;
+    if (use_ssid[0] == '\0')
         return COS_ERR_NET_NO_SSID;
 
+    c = cos_critical_enter();
     if (password)
     {
-        strncpy(g_wifi.password, password, COS_NET_WIFI_PASS_MAX);
-        g_wifi.password[COS_NET_WIFI_PASS_MAX] = '\0';
+        _wifi_copy_str(g_wifi.password, sizeof(g_wifi.password), use_pwd);
     }
-
     g_wifi.state = COS_WIFI_CONNECTING;
+    cos_critical_leave(c);
+
+    int8_t conn_rssi = 0;
 
 #if COS_SIMULATOR
     /* ---- SIM backend: always succeed, assign a deterministic fake IP ---- */
-    strncpy(g_wifi.ssid, use_ssid, COS_NET_WIFI_SSID_MAX);
-    g_wifi.ssid[COS_NET_WIFI_SSID_MAX] = '\0';
-    strncpy(g_wifi.ip, "192.168.1.42", COS_NET_WIFI_IP_MAX - 1);
-    g_wifi.ip[COS_NET_WIFI_IP_MAX - 1] = '\0';
-    g_wifi.rssi = -48;
+    conn_rssi = -48;
+    c = cos_critical_enter();
+    _wifi_copy_str(g_wifi.ssid, sizeof(g_wifi.ssid), use_ssid);
+    _wifi_copy_str(g_wifi.ip, sizeof(g_wifi.ip), "192.168.1.42");
+    g_wifi.rssi = conn_rssi;
+    cos_critical_leave(c);
     /* --------------------------------------------------------------------- */
 #else
     /* ---- Real backend: ESP-IDF connect + wait for GOT_IP (blocking) ---- */
     if (cos_net_wifi_esp32_init() != ESP_OK)
     {
-        g_wifi.state = COS_WIFI_ERROR;
+        _wifi_set_state(COS_WIFI_ERROR);
         return COS_ERR_NET_SCAN;
     }
     char ip_buf[COS_NET_WIFI_IP_MAX] = "";
     int8_t rssi = 0;
-    if (cos_net_wifi_esp32_connect(use_ssid, g_wifi.password,
+    if (cos_net_wifi_esp32_connect(use_ssid, use_pwd,
                                    ip_buf, sizeof(ip_buf), &rssi) != ESP_OK)
     {
-        g_wifi.state = COS_WIFI_ERROR;
+        _wifi_set_state(COS_WIFI_ERROR);
         return COS_ERR_NET_SCAN;
     }
-    strncpy(g_wifi.ssid, use_ssid, COS_NET_WIFI_SSID_MAX);
-    g_wifi.ssid[COS_NET_WIFI_SSID_MAX] = '\0';
-    strncpy(g_wifi.ip, ip_buf, COS_NET_WIFI_IP_MAX - 1);
-    g_wifi.ip[COS_NET_WIFI_IP_MAX - 1] = '\0';
+    conn_rssi = rssi;
+    c = cos_critical_enter();
+    _wifi_copy_str(g_wifi.ssid, sizeof(g_wifi.ssid), use_ssid);
+    _wifi_copy_str(g_wifi.ip, sizeof(g_wifi.ip), ip_buf);
     g_wifi.rssi = rssi;
+    cos_critical_leave(c);
     /* --------------------------------------------------------------------- */
 #endif /* COS_SIMULATOR */
 
-    g_wifi.state = COS_WIFI_CONNECTED;
+    _wifi_set_state(COS_WIFI_CONNECTED);
     /* 任何成功的连接都写入 SD 记忆(无 SD 则内部忽略) */
-    cos_net_wifi_save_history(use_ssid, g_wifi.rssi, g_wifi.password);
+    cos_net_wifi_save_history(use_ssid, conn_rssi, use_pwd);
     /* 联网后立即尝试 SNTP 校时(时间服务内部防抖/成功后自动停止) */
     cos_time_ntp_sync_start();
     return COS_OK;
@@ -280,9 +383,11 @@ cos_result_t cos_net_wifi_disconnect(void)
     cos_net_wifi_esp32_init();          /* idempotent */
     cos_net_wifi_esp32_disconnect();
 #endif /* !COS_SIMULATOR */
+    cos_critical_ctx_t c = cos_critical_enter();
     g_wifi.ip[0] = '\0';
     g_wifi.rssi = 0;
     g_wifi.state = g_wifi.enabled ? COS_WIFI_DISCONNECTED : COS_WIFI_DISABLED;
+    cos_critical_leave(c);
     return COS_OK;
 }
 
@@ -290,28 +395,39 @@ cos_result_t cos_net_wifi_get_ip(char *buf, size_t buflen)
 {
     if (!buf || buflen == 0)
         return COS_ERR_VAR_NULL;
-    if (g_wifi.state != COS_WIFI_CONNECTED)
+    char ip[COS_NET_WIFI_IP_MAX];
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool connected = (g_wifi.state == COS_WIFI_CONNECTED);
+    if (connected)
+        _wifi_copy_str(ip, sizeof(ip), g_wifi.ip);
+    cos_critical_leave(c);
+    if (!connected)
         return COS_ERR_NET_NOT_CONNECTED;
-    strncpy(buf, g_wifi.ip, buflen - 1);
-    buf[buflen - 1] = '\0';
+    _wifi_copy_str(buf, buflen, ip);
     return COS_OK;
 }
 
 int8_t cos_net_wifi_rssi(void)
 {
-    return (g_wifi.state == COS_WIFI_CONNECTED) ? g_wifi.rssi : 0;
+    cos_critical_ctx_t c = cos_critical_enter();
+    int8_t rssi = (g_wifi.state == COS_WIFI_CONNECTED) ? g_wifi.rssi : 0;
+    cos_critical_leave(c);
+    return rssi;
 }
 
 const char *cos_net_wifi_connected_ssid(void)
 {
-    return (g_wifi.state == COS_WIFI_CONNECTED) ? g_wifi.ssid : "";
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool connected = (g_wifi.state == COS_WIFI_CONNECTED);
+    cos_critical_leave(c);
+    return connected ? g_wifi.ssid : "";
 }
 
 /* ═══════════════ 用户需求 2026-08: AP 连接记忆(SD /history/wifi) ═══════════════ */
 #define _WIFI_HISTORY_DIR  "/history/wifi"
 #define _WIFI_HISTORY_FILE "/history/wifi/history.txt"
 #define _WIFI_HISTORY_MAX  32               /* 最多记忆的 AP 数(超出滚动覆盖最早) */
-#define _WIFI_LINE_MAX     (COS_NET_WIFI_SSID_MAX + COS_NET_WIFI_PASS_MAX + 16)
+#define _WIFI_LINE_MAX     (COS_NET_WIFI_SSID_MAX + COS_NET_WIFI_PASS_MAX * 2 + 32)
 
 typedef struct
 {
@@ -319,6 +435,74 @@ typedef struct
     int8_t rssi;   /* 最近一次连接时的信号强度(dBm) */
     char   password[COS_NET_WIFI_PASS_MAX + 1];
 } _wifi_mem_t;
+
+/* Obfuscate a Wi-Fi password for at-rest storage in the history file so it is
+ * no longer kept as plaintext. Format: "~" + hex(byte ^ key[i]). */
+static void _wifi_pwd_encode(const char *pwd, char *out, size_t out_size)
+{
+    static const char hex[] = "0123456789abcdef";
+    size_t len = pwd ? strlen(pwd) : 0;
+    if (len > COS_NET_WIFI_PASS_MAX)
+        len = COS_NET_WIFI_PASS_MAX;
+    if (out_size < 2)
+        return;
+    out[0] = '~';
+    size_t o = 1;
+    for (size_t i = 0; i < len && o + 2 < out_size; i++)
+    {
+        uint8_t v = (uint8_t)pwd[i] ^ (uint8_t)(0x5Au + (i * 0x3Du));
+        out[o++] = hex[v >> 4];
+        out[o++] = hex[v & 0x0F];
+    }
+    out[o] = '\0';
+}
+
+static int _wifi_hex_val(char c)
+{
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    return -1;
+}
+
+/* Decode "~<hex>" into plaintext; legacy plaintext entries are copied as-is. */
+static void _wifi_pwd_decode(const char *stored, char *out, size_t out_size)
+{
+    if (!stored || !out || out_size == 0)
+        return;
+    if (stored[0] != '~')
+    {
+        _wifi_copy_str(out, out_size, stored);
+        return;
+    }
+    /* Only treat as encoded when the payload is well-formed even-length hex;
+       otherwise it is a legacy plaintext password that happens to start '~'. */
+    size_t hex_len = strlen(stored + 1);
+    bool valid_hex = (hex_len > 0 && (hex_len % 2) == 0);
+    for (size_t i = 0; valid_hex && i < hex_len; i++)
+    {
+        if (_wifi_hex_val(stored[1 + i]) < 0)
+            valid_hex = false;
+    }
+    if (!valid_hex)
+    {
+        _wifi_copy_str(out, out_size, stored);
+        return;
+    }
+    size_t o = 0;
+    const char *p = stored + 1;
+    while (p[0] && p[1] && o + 1 < out_size)
+    {
+        int hi = _wifi_hex_val(p[0]);
+        int lo = _wifi_hex_val(p[1]);
+        if (hi < 0 || lo < 0)
+            break;
+        uint8_t v = (uint8_t)((hi << 4) | lo) ^ (uint8_t)(0x5Au + (o * 0x3Du));
+        out[o++] = (char)v;
+        p += 2;
+    }
+    out[o] = '\0';
+}
 
 /* 读取记忆文件,每行 "ssid|rssi|password",返回条目数 */
 static int _wifi_history_load(_wifi_mem_t *out, int max)
@@ -349,11 +533,9 @@ static int _wifi_history_load(_wifi_mem_t *out, int max)
                     if (p3)
                     {
                         *p3 = '\0';
-                        strncpy(out[n].ssid, p1, COS_NET_WIFI_SSID_MAX);
-                        out[n].ssid[COS_NET_WIFI_SSID_MAX] = '\0';
+                        _wifi_copy_str(out[n].ssid, sizeof(out[n].ssid), p1);
                         out[n].rssi = (int8_t)atoi(p2 + 1);
-                        strncpy(out[n].password, p3 + 1, COS_NET_WIFI_PASS_MAX);
-                        out[n].password[COS_NET_WIFI_PASS_MAX] = '\0';
+                        _wifi_pwd_decode(p3 + 1, out[n].password, sizeof(out[n].password));
                         n++;
                     }
                 }
@@ -382,10 +564,16 @@ static void _wifi_history_store(const _wifi_mem_t *items, int n)
     for (int i = 0; i < n; i++)
     {
         char line[_WIFI_LINE_MAX];
+        char pwd_enc[COS_NET_WIFI_PASS_MAX * 2 + 2];
+        _wifi_pwd_encode(items[i].password, pwd_enc, sizeof(pwd_enc));
         int len = snprintf(line, sizeof(line), "%s|%d|%s\n",
-                           items[i].ssid, (int)items[i].rssi, items[i].password);
+                           items[i].ssid, (int)items[i].rssi, pwd_enc);
         if (len > 0)
+        {
+            if ((size_t)len >= sizeof(line))
+                len = (int)sizeof(line) - 1;
             cos_fs_write(f, line, (size_t)len);
+        }
     }
     cos_fs_close(f);
     COS_LOG_I("[%s] wifi history saved: %d AP(s) -> %s", COS_WIFI_LOG_TAG, n, _WIFI_HISTORY_FILE);
@@ -398,8 +586,16 @@ cos_result_t cos_net_wifi_save_history(const char *ssid, int8_t rssi, const char
     if (!ssid || ssid[0] == '\0')
         return COS_ERR_VAR_NULL;
 
+    if (!_wifi_hist_acquire())
+    {
+        COS_LOG_W("[%s] wifi history busy, skip save", COS_WIFI_LOG_TAG);
+        return COS_ERR_BUSY;
+    }
+
+    cos_result_t ret = COS_OK;
     _wifi_mem_t items[_WIFI_HISTORY_MAX];
     int n = _wifi_history_load(items, _WIFI_HISTORY_MAX);
+    bool matched = false;
 
     for (int i = 0; i < n; i++)
     {
@@ -408,44 +604,47 @@ cos_result_t cos_net_wifi_save_history(const char *ssid, int8_t rssi, const char
             items[i].rssi = rssi;
             if (password && password[0])
             {
-                strncpy(items[i].password, password, COS_NET_WIFI_PASS_MAX);
-                items[i].password[COS_NET_WIFI_PASS_MAX] = '\0';
+                _wifi_copy_str(items[i].password, sizeof(items[i].password), password);
             }
             _wifi_history_store(items, n);
-            return COS_OK;
+            matched = true;
+            break;
         }
     }
-    if (n < _WIFI_HISTORY_MAX)
+    if (!matched)
     {
-        strncpy(items[n].ssid, ssid, COS_NET_WIFI_SSID_MAX);
-        items[n].ssid[COS_NET_WIFI_SSID_MAX] = '\0';
-        items[n].rssi = rssi;
-        items[n].password[0] = '\0';
-        if (password)
+        if (n < _WIFI_HISTORY_MAX)
         {
-            strncpy(items[n].password, password, COS_NET_WIFI_PASS_MAX);
-            items[n].password[COS_NET_WIFI_PASS_MAX] = '\0';
+            _wifi_copy_str(items[n].ssid, sizeof(items[n].ssid), ssid);
+            items[n].rssi = rssi;
+            items[n].password[0] = '\0';
+            if (password)
+            {
+                _wifi_copy_str(items[n].password, sizeof(items[n].password), password);
+            }
+            _wifi_history_store(items, n + 1);
         }
-        _wifi_history_store(items, n + 1);
-    }
-    else
-    {
-        /* 记忆已满:滚动覆盖最早一条 */
-        for (int i = 1; i < _WIFI_HISTORY_MAX; i++)
-            items[i - 1] = items[i];
-        strncpy(items[_WIFI_HISTORY_MAX - 1].ssid, ssid, COS_NET_WIFI_SSID_MAX);
-        items[_WIFI_HISTORY_MAX - 1].ssid[COS_NET_WIFI_SSID_MAX] = '\0';
-        items[_WIFI_HISTORY_MAX - 1].rssi = rssi;
-        items[_WIFI_HISTORY_MAX - 1].password[0] = '\0';
-        if (password)
+        else
         {
-            strncpy(items[_WIFI_HISTORY_MAX - 1].password, password, COS_NET_WIFI_PASS_MAX);
-            items[_WIFI_HISTORY_MAX - 1].password[COS_NET_WIFI_PASS_MAX] = '\0';
+            /* 记忆已满:滚动覆盖最早一条 */
+            for (int i = 1; i < _WIFI_HISTORY_MAX; i++)
+                items[i - 1] = items[i];
+            _wifi_copy_str(items[_WIFI_HISTORY_MAX - 1].ssid,
+                           sizeof(items[_WIFI_HISTORY_MAX - 1].ssid), ssid);
+            items[_WIFI_HISTORY_MAX - 1].rssi = rssi;
+            items[_WIFI_HISTORY_MAX - 1].password[0] = '\0';
+            if (password)
+            {
+                _wifi_copy_str(items[_WIFI_HISTORY_MAX - 1].password,
+                               sizeof(items[_WIFI_HISTORY_MAX - 1].password), password);
+            }
+            _wifi_history_store(items, _WIFI_HISTORY_MAX);
         }
-        _wifi_history_store(items, _WIFI_HISTORY_MAX);
     }
+    _wifi_hist_release();
+
     COS_LOG_I("[%s] wifi history updated: %s (rssi=%d)", COS_WIFI_LOG_TAG, ssid, (int)rssi);
-    return COS_OK;
+    return ret;
 }
 
 /* 同步执行"扫描+连接记忆 AP"。可能阻塞数秒(esp_wifi_scan/connect 阻塞),
@@ -467,7 +666,10 @@ static cos_result_t _wifi_connect_from_history_sync(void)
         return COS_ERR_NET_SCAN;
 
     /* 2. 加载记忆 */
+    if (!_wifi_hist_acquire())
+        return COS_ERR_BUSY;
     int n_mem = _wifi_history_load(items, _WIFI_HISTORY_MAX);
+    _wifi_hist_release();
     if (n_mem == 0)
         return COS_ERR_NET_NO_SSID; /* 无记忆 */
 
@@ -531,6 +733,7 @@ static void _wifi_scan_to_cache(void)
     static cos_wifi_ap_t aps[COS_NET_WIFI_SCAN_MAX];
     uint32_t n = 0;
     cos_result_t r = cos_net_wifi_scan(aps, COS_NET_WIFI_SCAN_MAX, &n);
+    cos_critical_ctx_t c = cos_critical_enter();
     if (r == COS_OK && n > 0)
     {
         uint32_t keep = n > COS_NET_WIFI_SCAN_MAX ? COS_NET_WIFI_SCAN_MAX : n;
@@ -542,6 +745,7 @@ static void _wifi_scan_to_cache(void)
         s_scan_count = 0;
     }
     s_scan_busy = false;
+    cos_critical_leave(c);
 }
 
 static void _wifi_worker(void *arg)
@@ -558,7 +762,7 @@ static void _wifi_worker(void *arg)
             COS_LOG_I("[%s] worker: connect_from_history start", COS_WIFI_LOG_TAG);
             _wifi_connect_from_history_sync();
             COS_LOG_I("[%s] worker: connect_from_history done (state=%d)",
-                      COS_WIFI_LOG_TAG, (int)g_wifi.state);
+                      COS_WIFI_LOG_TAG, (int)_wifi_get_state());
             break;
         case COS_WIFI_CMD_DISCONNECT:
             COS_LOG_I("[%s] worker: disconnect", COS_WIFI_LOG_TAG);
@@ -568,15 +772,21 @@ static void _wifi_worker(void *arg)
             COS_LOG_I("[%s] worker: scan start", COS_WIFI_LOG_TAG);
             _wifi_scan_to_cache();
             COS_LOG_I("[%s] worker: scan done (%u AP, state=%d)",
-                      COS_WIFI_LOG_TAG, (unsigned)s_scan_count, (int)g_wifi.state);
+                      COS_WIFI_LOG_TAG, (unsigned)s_scan_count, (int)_wifi_get_state());
             break;
         case COS_WIFI_CMD_CONNECT:
+        {
+            char log_ssid[COS_NET_WIFI_SSID_MAX + 1];
+            cos_critical_ctx_t c = cos_critical_enter();
+            _wifi_copy_str(log_ssid, sizeof(log_ssid), g_wifi.ssid);
+            cos_critical_leave(c);
             COS_LOG_I("[%s] worker: connect (ssid=%s)", COS_WIFI_LOG_TAG,
-                      g_wifi.ssid[0] ? g_wifi.ssid : "");
+                      log_ssid[0] ? log_ssid : "");
             cos_net_wifi_connect(NULL, NULL);   /* 用 g_wifi 中已缓存的凭据 */
             COS_LOG_I("[%s] worker: connect done (state=%d)",
-                      COS_WIFI_LOG_TAG, (int)g_wifi.state);
+                      COS_WIFI_LOG_TAG, (int)_wifi_get_state());
             break;
+        }
         default:
             break;
         }
@@ -630,23 +840,32 @@ cos_result_t cos_net_wifi_scan_async(void)
     cos_wifi_ap_t aps[COS_NET_WIFI_SCAN_MAX];
     uint32_t n = 0;
     cos_result_t r = cos_net_wifi_scan(aps, COS_NET_WIFI_SCAN_MAX, &n);
+    cos_critical_ctx_t c = cos_critical_enter();
     s_scan_count = (r == COS_OK) ? n : 0;
     if (r == COS_OK && n > 0)
         memcpy(s_scan_cache, aps, n * sizeof(cos_wifi_ap_t));
     s_scan_busy = false;
+    cos_critical_leave(c);
     return r;
 #else
     _wifi_ensure_worker();
     if (!s_wifi_q)
         return COS_ERR_BUSY;
+    cos_critical_ctx_t c = cos_critical_enter();
     if (s_scan_busy)
+    {
+        cos_critical_leave(c);
         return COS_ERR_BUSY; /* 上一次扫描仍在后台进行 */
+    }
     s_scan_busy = true;
     s_scan_count = 0;
+    cos_critical_leave(c);
     cos_wifi_cmd_t cmd = COS_WIFI_CMD_SCAN;
     if (xQueueSend(s_wifi_q, &cmd, 0) != pdTRUE)
     {
+        c = cos_critical_enter();
         s_scan_busy = false;
+        cos_critical_leave(c);
         return COS_ERR_BUSY;
     }
     COS_LOG_I("[%s] scan queued (async)", COS_WIFI_LOG_TAG);
@@ -656,7 +875,10 @@ cos_result_t cos_net_wifi_scan_async(void)
 
 bool cos_net_wifi_scan_busy(void)
 {
-    return s_scan_busy;
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool busy = s_scan_busy;
+    cos_critical_leave(c);
+    return busy;
 }
 
 cos_result_t cos_net_wifi_scan_take(cos_wifi_ap_t *out_aps,
@@ -664,11 +886,16 @@ cos_result_t cos_net_wifi_scan_take(cos_wifi_ap_t *out_aps,
 {
     if (!out_aps || !out_count || max_aps == 0)
         return COS_ERR_VAR_NULL;
+    cos_critical_ctx_t c = cos_critical_enter();
     if (s_scan_busy)
+    {
+        cos_critical_leave(c);
         return COS_ERR_BUSY; /* 尚未完成 */
+    }
     uint32_t n = s_scan_count > max_aps ? max_aps : s_scan_count;
     if (n > 0)
         memcpy(out_aps, s_scan_cache, n * sizeof(cos_wifi_ap_t));
+    cos_critical_leave(c);
     *out_count = n;
     return COS_OK;
 }
@@ -677,19 +904,23 @@ cos_result_t cos_net_wifi_connect_async(const char *ssid, const char *password)
 {
     if (!g_wifi.initialized)
         cos_net_wifi_init();
-    if (!g_wifi.enabled)
+    cos_critical_ctx_t c = cos_critical_enter();
+    bool enabled = g_wifi.enabled;
+    if (enabled)
+    {
+        /* 先缓存凭据(worker 执行时 ctx 已释放,须拷贝) */
+        if (ssid)
+        {
+            _wifi_copy_str(g_wifi.ssid, sizeof(g_wifi.ssid), ssid);
+        }
+        if (password)
+        {
+            _wifi_copy_str(g_wifi.password, sizeof(g_wifi.password), password);
+        }
+    }
+    cos_critical_leave(c);
+    if (!enabled)
         return COS_ERR_NET_NOT_CONNECTED;
-    /* 先缓存凭据(worker 执行时 ctx 已释放,须拷贝) */
-    if (ssid)
-    {
-        strncpy(g_wifi.ssid, ssid, COS_NET_WIFI_SSID_MAX);
-        g_wifi.ssid[COS_NET_WIFI_SSID_MAX] = '\0';
-    }
-    if (password)
-    {
-        strncpy(g_wifi.password, password, COS_NET_WIFI_PASS_MAX);
-        g_wifi.password[COS_NET_WIFI_PASS_MAX] = '\0';
-    }
 #if COS_SIMULATOR
     return cos_net_wifi_connect(NULL, NULL);
 #else

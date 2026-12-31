@@ -164,7 +164,7 @@ cos_result_t cos_pkg_read_header(const char *pkg_path, cos_pkg_header_t *header)
     cos_storage_file_close(fp);
     COS_LOG_D("\n"
               "=============================\n"
-              "Magic: %s | Pkg Name: %s | Pkg Version: %s\n"
+              "Magic: %.4s | Pkg Name: %s | Pkg Version: %s\n"
               "File Count: %d | Table Offset: %d\n"
               "=============================",
               header->magic,
@@ -405,10 +405,12 @@ cos_result_t cos_pkg_mgr_unpack(const char *pkg_path, const char *output_path, c
                 return COS_ERR_FILE_ERROR;
             }
 
-            if (offset + size > file_size)
+            /* Overflow-safe bounds check (offset + size must not wrap). */
+            if (offset > file_size || size > file_size - offset)
             {
                 cos_storage_file_close(fp);
-                COS_LOG_E("File size overflow: %u+%u=%u for %s", offset, size, offset + size, name);
+                COS_LOG_E("Invalid file range: offset=%u size=%u file=%u for %s",
+                          offset, size, file_size, name);
                 return COS_ERR_FILE_ERROR;
             }
 

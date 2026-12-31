@@ -342,6 +342,7 @@ static eq_node_t *_parse_base(parser_t *p)
         if (!(cl->type == T_OP && cl->ch == ')'))
         {
             _set_err(p, "Missing ')'");
+            eq_ast_free(e);
             return NULL;
         }
         _next(p);
@@ -384,6 +385,7 @@ static eq_node_t *_parse_unary(parser_t *p)
             eq_node_t *n = _mk_node(p, EQ_NODE_NEG);
             if (!n)
             {
+                eq_ast_free(operand);
                 return NULL;
             }
             n->a = operand;
@@ -408,11 +410,14 @@ static eq_node_t *_parse_factor(parser_t *p)
         eq_node_t *rhs = _parse_factor(p); /* right associative */
         if (!rhs)
         {
+            eq_ast_free(base);
             return NULL;
         }
         eq_node_t *n = _mk_node(p, EQ_NODE_POW);
         if (!n)
         {
+            eq_ast_free(base);
+            eq_ast_free(rhs);
             return NULL;
         }
         n->a = base;
@@ -437,11 +442,14 @@ static eq_node_t *_parse_term(parser_t *p)
         eq_node_t *rhs = _parse_factor(p);
         if (!rhs)
         {
+            eq_ast_free(lhs);
             return NULL;
         }
         eq_node_t *n = _mk_node(p, (t->ch == '*') ? EQ_NODE_MUL : EQ_NODE_DIV);
         if (!n)
         {
+            eq_ast_free(lhs);
+            eq_ast_free(rhs);
             return NULL;
         }
         n->a = lhs;
@@ -466,11 +474,14 @@ static eq_node_t *_parse_expr(parser_t *p)
         eq_node_t *rhs = _parse_term(p);
         if (!rhs)
         {
+            eq_ast_free(lhs);
             return NULL;
         }
         eq_node_t *n = _mk_node(p, (t->ch == '+') ? EQ_NODE_ADD : EQ_NODE_SUB);
         if (!n)
         {
+            eq_ast_free(lhs);
+            eq_ast_free(rhs);
             return NULL;
         }
         n->a = lhs;

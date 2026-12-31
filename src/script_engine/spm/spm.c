@@ -14,6 +14,7 @@
 #include "cos_event.h"
 #include "sni_context.h"
 #include "sni_callback_runtime.h"
+#include "sni_api_cos.h"
 #include "jerryscript.h"
 #include "lvgl.h"
 
@@ -125,6 +126,7 @@ static void _program_destroy(script_program_t *prog)
 
     if (prog->sni_ctx)
     {
+        sni_api_cos_ime_cancel_for_ctx(prog->sni_ctx);
         sni_cb_context_cleanup_events(prog->sni_ctx);
         sni_context_sweep_all(prog->sni_ctx);
         sni_context_destroy(prog->sni_ctx);
@@ -638,6 +640,7 @@ void spm_handle_engine_reset(void)
 
         if (prog->sni_ctx)
         {
+            sni_api_cos_ime_cancel_for_ctx(prog->sni_ctx);
             sni_context_clear_native_ptrs_all(prog->sni_ctx);
             sni_context_sweep_js_refs(prog->sni_ctx);
             sni_cb_context_cleanup_events(prog->sni_ctx);

@@ -134,16 +134,20 @@ void cos_dfw_sync(void)
 {
     while (cos_cqueue_get_size(cq) > 0)
     {
-        cos_dfw_cache_t *cache = cos_cqueue_dequeue(cq);
-        COS_CHECK_PTR_RETURN(cache);
+        cos_dfw_cache_t *cache = cos_cqueue_peek(cq, 0);
+        if (!cache)
+        {
+            break;
+        }
         if (cos_storage_write_file_immediate(cache->path, cache->data, cache->data_size) != COS_OK)
         {
-            COS_LOG_E("Write failed");
+            /* Keep the failed entry (and everything behind it) queued for a
+               later retry instead of silently dropping the user's data. */
+            COS_LOG_E("Write failed for %s, keeping cache for retry", cache->path);
+            break;
         }
-        else
-        {
-            COS_LOG_I("Write done");
-        }
+        COS_LOG_I("Write done");
+        cos_cqueue_dequeue(cq);
         cos_free(cache->data);
         cos_free(cache);
     }

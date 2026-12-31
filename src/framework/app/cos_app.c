@@ -754,11 +754,12 @@ cos_result_t cos_app_uninstall(const char *app_id)
 static void _app_delete_cb(lv_event_t *e)
 {
     lv_obj_t *obj = lv_event_get_target(e);
-    const char *obj_app_id = lv_event_get_user_data(e);
+    char *obj_app_id = (char *)lv_event_get_user_data(e);
     COS_CHECK_PTR_RETURN(obj);
     COS_LOG_D("_app_delete_cb target obj=%p", obj);
     lv_obj_remove_event_cb(obj, _app_delete_cb);
-    cos_event_unsubscribe(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb);
+    cos_event_unsubscribe_with_obj(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb, obj);
+    cos_free(obj_app_id);
 }
 
 static void _app_delete_cos_cb(cos_event_t *e)
@@ -768,10 +769,14 @@ static void _app_delete_cos_cb(cos_event_t *e)
     const char *obj_app_id = cos_event_get_user_data(e);
     COS_CHECK_PTR_RETURN(obj);
     COS_LOG_D("_app_delete_cos_cb target obj=%p", obj);
+    if (!deleted_app_id || !obj_app_id)
+        return;
     if (strcmp(deleted_app_id, obj_app_id) == 0)
     {
-        lv_obj_remove_event_cb(obj, _app_delete_cb);
-        cos_event_unsubscribe(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb);
+        /* Unsubscribe precisely for this object. The duplicated id string is
+           owned by this registration and freed by _app_delete_cb when the
+           object is actually deleted. */
+        cos_event_unsubscribe_with_obj(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb, obj);
         lv_obj_delete_async(obj);
     }
 }
@@ -779,9 +784,16 @@ static void _app_delete_cos_cb(cos_event_t *e)
 void cos_app_obj_auto_delete(lv_obj_t *obj, const char *app_id)
 {
     COS_CHECK_PTR_RETURN(obj);
-    COS_LOG_D("Auto del regesited: %s, ptr: %p", app_id, obj);
-    lv_obj_add_event_cb(obj, _app_delete_cb, LV_EVENT_DELETE, (void *)app_id);
-    cos_event_subscribe_ex(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb, (void *)app_id, obj);
+    if (!app_id)
+        return;
+    /* Own a copy of app_id: callers may free their copy or rebuild their
+       lists while the object is still alive. */
+    char *id_copy = cos_strdup(app_id);
+    if (!id_copy)
+        return;
+    COS_LOG_D("Auto delete registered: %s, ptr: %p", id_copy, obj);
+    lv_obj_add_event_cb(obj, _app_delete_cb, LV_EVENT_DELETE, id_copy);
+    cos_event_subscribe_ex(COS_EVENT_APP_UNINSTALLED, _app_delete_cos_cb, id_copy, obj);
 }
 
 const char *cos_app_get_name(const char *id)
