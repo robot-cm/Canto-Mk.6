@@ -24,6 +24,7 @@
 #include "cos_app.h"
 #include "cos_watchface.h"
 #include "cos_service_storage.h"
+#include "cos_storage_paths.h"
 #include "cos_app_header.h"
 #include "cos_files.h"                 /* P0.5 相册: cos.app.openFiles -> 原生文件管理器 */
 #include "cos_input_page.h"            /* 笔记: cos.ime.open -> 系统输入页(键盘) */
@@ -67,12 +68,179 @@ static bool sni_api_cos_to_c_string(jerry_value_t js_val, char **out_str)
     return true;
 }
 
+/* ---- JS filesystem sandbox ------------------------------------ */
+
+/* Absolute normalized path: rejects control chars, backslash, drive colon,
+ * ".", "..", empty segments ("//"); a single trailing slash is allowed. */
+static bool _sni_cos_path_is_normalized(const char *path)
+{
+    if (!path || path[0] != '/')
+    {
+        return false;
+    }
+    size_t len = strlen(path);
+    if (len == 0 || len >= COS_FS_PATH_MAX)
+    {
+        return false;
+    }
+
+    const char *p = path + 1;
+    if (*p == '\0')
+    {
+        return true; /* "/" itself */
+    }
+
+    while (*p)
+    {
+        const char *seg = p;
+        while (*p && *p != '/')
+        {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x20 || c == 0x7F || c == '\\' || c == ':')
+            {
+                return false;
+            }
+            p++;
+        }
+        size_t seg_len = (size_t)(p - seg);
+        if (seg_len == 0)
+        {
+            return false; /* "//" */
+        }
+        if ((seg_len == 1 && seg[0] == '.')
+            || (seg_len == 2 && seg[0] == '.' && seg[1] == '.'))
+        {
+            return false;
+        }
+        if (*p == '/')
+        {
+            p++;
+            if (*p == '\0')
+            {
+                break; /* single trailing slash */
+            }
+        }
+    }
+    return true;
+}
+
+/* Prefix match on a path boundary ("/sdcard" matches "/sdcard" and "/sdcard/x"). */
+static bool _sni_cos_path_has_root(const char *path, const char *root)
+{
+    size_t rlen = strlen(root);
+    while (rlen > 0 && root[rlen - 1] == '/')
+    {
+        rlen--;
+    }
+    if (rlen == 0 || strncmp(path, root, rlen) != 0)
+    {
+        return false;
+    }
+    return (path[rlen] == '/' || path[rlen] == '\0');
+}
+
+/* Scripts may touch shared user storage (/sdcard, /gallery) and their own
+ * installed/data directories only - never other apps, config or system files. */
+static bool _sni_cos_fs_path_allowed(const char *path)
+{
+    if (!_sni_cos_path_is_normalized(path))
+    {
+        return false;
+    }
+
+    if (_sni_cos_path_has_root(path, "/sdcard") || _sni_cos_path_has_root(path, "/gallery"))
+    {
+        return true;
+    }
+
+    const char *id = script_engine_get_current_script_id();
+    script_pkg_type_t type = script_engine_get_current_script_type();
+    if (!id || !cos_storage_is_valid_filename(id))
+    {
+        return false;
+    }
+
+    char root[COS_FS_PATH_MAX];
+    const char *prefix = NULL;
+    if (type == SCRIPT_TYPE_APPLICATION)
+    {
+        prefix = COS_APP_INSTALLED_DIR;
+    }
+    else if (type == SCRIPT_TYPE_WATCHFACE)
+    {
+        prefix = COS_WATCHFACE_INSTALLED_DIR;
+    }
+    else
+    {
+        return false;
+    }
+
+    int n = snprintf(root, sizeof(root), "%s%s", prefix, id);
+    if (n > 0 && (size_t)n < sizeof(root) && _sni_cos_path_has_root(path, root))
+    {
+        return true;
+    }
+
+    prefix = (type == SCRIPT_TYPE_APPLICATION) ? COS_APP_DATA_DIR : COS_WATCHFACE_DATA_DIR;
+    n = snprintf(root, sizeof(root), "%s%s", prefix, id);
+    return (n > 0 && (size_t)n < sizeof(root) && _sni_cos_path_has_root(path, root));
+}
+
+/* Relative asset path inside a package: no absolute root, traversal or
+ * backslash; must denote a file (no trailing slash). */
+static bool _sni_cos_assets_rel_ok(const char *src)
+{
+    if (!src || src[0] == '\0' || src[0] == '/' || src[0] == '\\')
+    {
+        return false;
+    }
+    if (strlen(src) >= COS_FS_PATH_MAX)
+    {
+        return false;
+    }
+
+    const char *p = src;
+    while (*p)
+    {
+        const char *seg = p;
+        while (*p && *p != '/')
+        {
+            unsigned char c = (unsigned char)*p;
+            if (c < 0x20 || c == 0x7F || c == '\\' || c == ':')
+            {
+                return false;
+            }
+            p++;
+        }
+        size_t seg_len = (size_t)(p - seg);
+        if (seg_len == 0)
+        {
+            return false; /* leading/double/trailing slash */
+        }
+        if ((seg_len == 1 && seg[0] == '.')
+            || (seg_len == 2 && seg[0] == '.' && seg[1] == '.'))
+        {
+            return false;
+        }
+        if (*p == '/')
+        {
+            p++;
+            if (*p == '\0')
+            {
+                return false; /* trailing slash */
+            }
+        }
+    }
+    return true;
+}
+
 static char *sni_api_cos_get_assets_file_str(jerry_value_t js_val)
 {
     char *src = NULL;
     char path[COS_FS_PATH_MAX];
     char *ret = NULL;
     const char *script_id = NULL;
+    int path_len = 0;
 
     if (!sni_api_cos_to_c_string(js_val, &src))
     {
@@ -80,19 +248,26 @@ static char *sni_api_cos_get_assets_file_str(jerry_value_t js_val)
     }
 
     script_id = script_engine_get_current_script_id();
-    if (!script_id)
+    if (!script_id || !cos_storage_is_valid_filename(script_id))
     {
+        cos_free(src);
+        return NULL;
+    }
+
+    if (!_sni_cos_assets_rel_ok(src))
+    {
+        COS_LOG_W("Rejected unsafe asset path");
         cos_free(src);
         return NULL;
     }
 
     if (script_engine_get_current_script_type() == SCRIPT_TYPE_APPLICATION)
     {
-        snprintf(path, sizeof(path), COS_APP_INSTALLED_DIR "%s/assets/%s", script_id, src);
+        path_len = snprintf(path, sizeof(path), COS_APP_INSTALLED_DIR "%s/assets/%s", script_id, src);
     }
     else if (script_engine_get_current_script_type() == SCRIPT_TYPE_WATCHFACE)
     {
-        snprintf(path, sizeof(path), COS_WATCHFACE_INSTALLED_DIR "%s/assets/%s", script_id, src);
+        path_len = snprintf(path, sizeof(path), COS_WATCHFACE_INSTALLED_DIR "%s/assets/%s", script_id, src);
     }
     else
     {
@@ -101,6 +276,11 @@ static char *sni_api_cos_get_assets_file_str(jerry_value_t js_val)
     }
 
     cos_free(src);
+
+    if (path_len < 0 || (size_t)path_len >= sizeof(path))
+    {
+        return NULL;
+    }
 
     if (!cos_storage_is_file(path))
     {
@@ -618,6 +798,12 @@ jerry_value_t sni_api_cos_fs_list(const jerry_call_info_t *call_info_p,
         return sni_api_throw_error("Failed to convert argument");
     }
 
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
+    }
+
     dir = cos_storage_dir_open(path);
     if (!dir)
     {
@@ -668,6 +854,12 @@ jerry_value_t sni_api_cos_fs_size(const jerry_call_info_t *call_info_p,
         return sni_api_throw_error("Failed to convert argument");
     }
 
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
+    }
+
     fp = cos_fs_open_read(path);
     if (!fp)
     {
@@ -706,6 +898,12 @@ jerry_value_t sni_api_cos_fs_remove(const jerry_call_info_t *call_info_p,
         return sni_api_throw_error("Failed to convert argument");
     }
 
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
+    }
+
     ret = cos_storage_file_remove(path);
     cos_free(path);
 
@@ -729,6 +927,12 @@ jerry_value_t sni_api_cos_fs_write(const jerry_call_info_t *call_info_p,
     if (!path)
     {
         return sni_api_throw_error("Failed to convert argument");
+    }
+
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
     }
 
     cos_result_t r = COS_ERR_INVALID_ARG;
@@ -774,6 +978,12 @@ jerry_value_t sni_api_cos_fs_read(const jerry_call_info_t *call_info_p,
     if (!path)
     {
         return sni_api_throw_error("Failed to convert argument");
+    }
+
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
     }
 
     cos_file_t fp = cos_fs_open_read(path);
@@ -846,6 +1056,12 @@ jerry_value_t sni_api_cos_fs_peek(const jerry_call_info_t *call_info_p,
         len = (uint32_t)jerry_value_as_number(args_p[2]);
     if (len > 8192)
         len = 8192;
+
+    if (!_sni_cos_fs_path_allowed(path))
+    {
+        cos_free(path);
+        return sni_api_throw_error("Access denied");
+    }
 
     cos_file_t fp = cos_fs_open_read(path);
     if (!fp)

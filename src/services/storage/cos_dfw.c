@@ -51,15 +51,26 @@ bool cos_dfw_write(const char *path, const uint8_t *data, size_t data_size)
         COS_LOG_E("data_size == 0");
         return false;
     }
+    if (data_size == (size_t)-1)
+    {
+        COS_LOG_E("data_size overflow");
+        return false;
+    }
     cos_dfw_cache_t *cache = _find_cache(path);
     if (cache)
     {
         COS_LOG_I("Cache found");
+        uint8_t *new_data = cos_malloc(data_size + 1);
+        if (!new_data)
+        {
+            COS_LOG_E("Failed to allocate cache data");
+            return false;
+        }
+        memcpy(new_data, data, data_size);
+        new_data[data_size] = '\0';
         if (cache->data)
             cos_free(cache->data);
-        cache->data = cos_malloc(data_size + 1);
-        memcpy(cache->data, data, data_size);
-        cache->data[data_size] = '\0';
+        cache->data = new_data;
         cache->data_size = data_size;
         return true;
     }
@@ -71,18 +82,27 @@ bool cos_dfw_write(const char *path, const uint8_t *data, size_t data_size)
         strncpy(cache->path, path, COS_FS_PATH_MAX - 1);
         cache->path[COS_FS_PATH_MAX - 1] = '\0';
         cache->data = cos_malloc(data_size + 1);
+        if (!cache->data)
+        {
+            COS_LOG_E("Failed to allocate cache data");
+            cos_free(cache);
+            return false;
+        }
         memcpy(cache->data, data, data_size);
         cache->data[data_size] = '\0';
         cache->data_size = data_size;
         if (cos_cqueue_enqueue(cq, cache))
         {
             COS_LOG_I("Cache enqueued");
+            return true;
         }
         else
         {
             COS_LOG_E("Failed to enqueue cache");
+            cos_free(cache->data);
+            cos_free(cache);
+            return false;
         }
-        return true;
     }
 }
 
@@ -93,8 +113,15 @@ uint8_t *cos_dfw_read(const char *path)
     if (cache)
     {
         COS_LOG_I("Cache found");
-        uint8_t *copy = cos_malloc_zeroed(cache->data_size);
+        /* Keep the NUL terminator contract of cos_storage_read_file(). */
+        uint8_t *copy = cos_malloc_zeroed(cache->data_size + 1);
+        if (!copy)
+        {
+            COS_LOG_E("Failed to allocate read copy");
+            return NULL;
+        }
         memcpy(copy, cache->data, cache->data_size);
+        copy[cache->data_size] = '\0';
         return copy;
     }
     else

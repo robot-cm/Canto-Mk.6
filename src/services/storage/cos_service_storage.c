@@ -8,6 +8,7 @@
 /* Includes ---------------------------------------------------*/
 #include <stdio.h>
 #include <stdlib.h>
+#include <stdint.h>
 #include <string.h>
 #include "cos_config.h"
 #include "cos_log.h"
@@ -29,16 +30,39 @@ bool cos_storage_is_valid_filename(const char *name)
         return false;
     }
 
+    size_t len = strlen(name);
+    if (len >= _FILE_NAME_MAX_LENGTH)
+    {
+        COS_LOG_E("Filename too long");
+        return false;
+    }
+
+    /* Reject "." / ".." and hidden names: a plain filename must never resolve
+       to the current or parent directory when concatenated into a path. */
+    if (name[0] == '.')
+    {
+        COS_LOG_E("Filename starts with dot");
+        return false;
+    }
+
+    /* Reject trailing dot/space (FAT/exFAT name-aliasing tricks). */
+    if (name[len - 1] == '.' || name[len - 1] == ' ')
+    {
+        COS_LOG_E("Filename trailing dot/space");
+        return false;
+    }
+
     const char *invalid_chars = "/\\:*?\"<>|";
 
     for (const char *p = name; *p; p++)
     {
-        if ((unsigned char)*p < 32)
+        unsigned char c = (unsigned char)*p;
+        if (c < 32 || c == 0x7F)
         {
             COS_LOG_E("Filename control char");
             return false;
         }
-        if (strchr(invalid_chars, *p))
+        if (strchr(invalid_chars, (int)c))
         {
             COS_LOG_E("Filename invalid char");
             return false;
@@ -480,16 +504,14 @@ char *cos_storage_read_file_immediate(const char *path)
     }
 
     uint32_t file_size = 0;
-    cos_fs_size(fp, &file_size);
-
-    if (file_size <= 0)
+    if (cos_fs_size(fp, &file_size) != COS_OK || file_size == 0 || file_size == UINT32_MAX)
     {
         COS_LOG_E("Invalid file size");
         cos_fs_close(fp);
         return NULL;
     }
 
-    char *buf = cos_malloc(file_size + 1);
+    char *buf = cos_malloc((size_t)file_size + 1);
     if (!buf)
     {
         COS_LOG_E("Failed to allocate memory for file");
@@ -499,10 +521,11 @@ char *cos_storage_read_file_immediate(const char *path)
 
     ssize_t bytes_read = cos_fs_read(fp, buf, file_size);
 
-    if (bytes_read != file_size)
+    if (bytes_read != (ssize_t)file_size)
     {
-        COS_LOG_E("Failed to read complete file (read %zd of %ld bytes)", bytes_read, file_size);
+        COS_LOG_E("Failed to read complete file (read %zd of %u bytes)", bytes_read, (unsigned)file_size);
         cos_fs_close(fp);
+        cos_free(buf);
         return NULL;
     }
     cos_fs_close(fp);

@@ -481,6 +481,16 @@ static eq_node_t *_parse_expr(parser_t *p)
     return lhs;
 }
 
+static void _eq_set_err(char *errmsg, size_t errsize, const char *msg)
+{
+    if (!errmsg || errsize == 0)
+    {
+        return;
+    }
+    strncpy(errmsg, msg, errsize - 1);
+    errmsg[errsize - 1] = '\0';
+}
+
 eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
 {
     parser_t p;
@@ -488,27 +498,16 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
     p.src = src ? src : "";
     p.len = strlen(p.src);
     p.pos = 0;
-    if (errmsg && errsize > 0)
-    {
-        errmsg[0] = '\0';
-    }
+    _eq_set_err(errmsg, errsize, "");
 
     if (!_tokenize(&p))
     {
-        if (errmsg)
-        {
-            strncpy(errmsg, p.err, errsize - 1);
-            errmsg[errsize - 1] = '\0';
-        }
+        _eq_set_err(errmsg, errsize, p.err);
         return NULL;
     }
     if (!_insert_implicit_mul(&p))
     {
-        if (errmsg)
-        {
-            strncpy(errmsg, p.err, errsize - 1);
-            errmsg[errsize - 1] = '\0';
-        }
+        _eq_set_err(errmsg, errsize, p.err);
         return NULL;
     }
 
@@ -516,11 +515,7 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
     eq_node_t *root = _parse_expr(&p);
     if (!root)
     {
-        if (errmsg)
-        {
-            strncpy(errmsg, p.err, errsize - 1);
-            errmsg[errsize - 1] = '\0';
-        }
+        _eq_set_err(errmsg, errsize, p.err);
         return NULL;
     }
 
@@ -539,11 +534,7 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
         if (!rhs)
         {
             eq_ast_free(root);
-            if (errmsg)
-            {
-                strncpy(errmsg, p.err, errsize - 1);
-                errmsg[errsize - 1] = '\0';
-            }
+            _eq_set_err(errmsg, errsize, p.err);
             return NULL;
         }
         eq_node_t *sub = _mk_node(&p, EQ_NODE_SUB);
@@ -551,11 +542,7 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
         {
             eq_ast_free(root);
             eq_ast_free(rhs);
-            if (errmsg)
-            {
-                strncpy(errmsg, p.err, errsize - 1);
-                errmsg[errsize - 1] = '\0';
-            }
+            _eq_set_err(errmsg, errsize, p.err);
             return NULL;
         }
         sub->a = root;
@@ -564,11 +551,7 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
         if (!rel)
         {
             eq_ast_free(sub);
-            if (errmsg)
-            {
-                strncpy(errmsg, p.err, errsize - 1);
-                errmsg[errsize - 1] = '\0';
-            }
+            _eq_set_err(errmsg, errsize, p.err);
             return NULL;
         }
         rel->a = sub;
@@ -579,11 +562,7 @@ eq_node_t *eq_parse(const char *src, char *errmsg, size_t errsize)
     if (_peek(&p)->type != T_END)
     {
         eq_ast_free(root);
-        if (errmsg)
-        {
-            strncpy(errmsg, "Unexpected trailing text", errsize - 1);
-            errmsg[errsize - 1] = '\0';
-        }
+        _eq_set_err(errmsg, errsize, "Unexpected trailing text");
         return NULL;
     }
     return root;
@@ -665,9 +644,12 @@ int eq_collect_vars(eq_node_t *node, char *out_letters, int max)
     int n = 0;
     memset(tmp, 0, sizeof(tmp));
 
-    /* iterative DFS to avoid deep recursion issues */
-    eq_node_t *stack[64];
+    /* iterative DFS to avoid deep recursion issues.
+       An AST has at most MAX_TOKENS-1 nodes, so size the pending stack for the
+       full token budget and keep an explicit bound as a hard guard. */
+    eq_node_t *stack[MAX_TOKENS];
     int sp = 0;
+    const int stack_max = (int)(sizeof(stack) / sizeof(stack[0]));
     if (node)
     {
         stack[sp++] = node;
@@ -691,11 +673,11 @@ int eq_collect_vars(eq_node_t *node, char *out_letters, int max)
                 tmp[n++] = cur->var;
             }
         }
-        if (cur->b)
+        if (cur->b && sp < stack_max)
         {
             stack[sp++] = cur->b;
         }
-        if (cur->a)
+        if (cur->a && sp < stack_max)
         {
             stack[sp++] = cur->a;
         }

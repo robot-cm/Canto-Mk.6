@@ -435,7 +435,17 @@ const char *cos_app_list_get_existing_id(const char *id)
  */
 void _cos_app_list_init(cos_app_list_t *list, size_t capacity)
 {
-    list->data = cos_malloc(capacity * sizeof(char *));
+    if (!list)
+    {
+        return;
+    }
+    list->data = (capacity > 0) ? cos_malloc(capacity * sizeof(char *)) : NULL;
+    if (!list->data)
+    {
+        list->size = 0;
+        list->capacity = 0;
+        return;
+    }
     list->size = 0;
     list->capacity = capacity;
 }
@@ -445,12 +455,34 @@ void _cos_app_list_init(cos_app_list_t *list, size_t capacity)
  */
 void _cos_app_list_add(cos_app_list_t *list, const char *id)
 {
-    if (list->size == list->capacity)
+    if (!list || !id)
     {
-        list->capacity *= 2;
-        list->data = cos_realloc(list->data, list->capacity * sizeof(char *));
+        return;
     }
-    list->data[list->size] = cos_strdup(id); // Copy string
+    if (!list->data || list->size == list->capacity)
+    {
+        size_t new_capacity = (list->capacity > 0) ? list->capacity * 2 : COS_APP_LIST_DEFAULT_CAPACITY;
+        if (new_capacity <= list->capacity)
+        {
+            COS_LOG_E("App list capacity overflow");
+            return;
+        }
+        char **new_data = cos_realloc(list->data, new_capacity * sizeof(char *));
+        if (!new_data)
+        {
+            COS_LOG_E("Failed to grow app list");
+            return;
+        }
+        list->data = new_data;
+        list->capacity = new_capacity;
+    }
+    char *copy = cos_strdup(id); // Copy string
+    if (!copy)
+    {
+        COS_LOG_E("Failed to duplicate app id");
+        return;
+    }
+    list->data[list->size] = copy;
     list->size++;
 }
 
@@ -459,11 +491,21 @@ void _cos_app_list_add(cos_app_list_t *list, const char *id)
  */
 void _cos_app_list_free(cos_app_list_t *list)
 {
-    for (size_t i = 0; i < list->size; i++)
+    if (!list)
     {
-        cos_free(list->data[i]);
+        return;
+    }
+    if (list->data)
+    {
+        for (size_t i = 0; i < list->size; i++)
+        {
+            cos_free(list->data[i]);
+        }
     }
     cos_free(list->data);
+    list->data = NULL;
+    list->size = 0;
+    list->capacity = 0;
 }
 
 /**
@@ -514,6 +556,7 @@ cos_result_t _cos_app_list_get_installed(void)
  */
 cos_result_t _cos_app_list_refresh()
 {
+    _cos_app_list_free(&app_list);
     memset(&app_list, 0, sizeof(app_list));
     _cos_app_list_init(&app_list, COS_APP_LIST_DEFAULT_CAPACITY);
     if (_cos_app_list_get_installed() != COS_OK)
@@ -545,6 +588,44 @@ cos_result_t _cos_app_list_refresh()
     return COS_OK;
 }
 
+/**
+ * @brief Build "<prefix><id>" and verify the result is a direct child of prefix.
+ *
+ * Rejects traversal ids ("." / ".." / separators) and silent truncation so a
+ * caller can never delete or write outside the intended directory tree.
+ */
+static bool _cos_app_build_path(const char *prefix, const char *id, char *out_path, size_t out_size)
+{
+    if (!prefix || !id || !out_path || out_size == 0)
+    {
+        return false;
+    }
+    if (!cos_storage_is_valid_filename(id))
+    {
+        return false;
+    }
+
+    int n = snprintf(out_path, out_size, "%s%s", prefix, id);
+    if (n < 0 || (size_t)n >= out_size)
+    {
+        return false;
+    }
+
+    size_t plen = strlen(prefix);
+    if (strncmp(out_path, prefix, plen) != 0)
+    {
+        return false;
+    }
+
+    const char *rest = out_path + plen;
+    if (rest[0] == '\0' || strchr(rest, '/') || strchr(rest, '\\')
+        || strcmp(rest, ".") == 0 || strcmp(rest, "..") == 0)
+    {
+        return false;
+    }
+    return true;
+}
+
 cos_result_t cos_app_install(const char *eapk_path)
 {
     COS_CHECK_PTR_RETURN_VAL(eapk_path, COS_ERR_VAR_NULL);
@@ -555,11 +636,6 @@ cos_result_t cos_app_install(const char *eapk_path)
         COS_LOG_E("Read header failed: %s", eapk_path);
         return COS_FAILED;
     }
-    if (!cos_storage_is_valid_filename(header.pkg_id))
-    {
-        COS_LOG_E("Invalid package id");
-        return COS_FAILED;
-    }
     if (header.min_api_level > CANTOMK6_OS_API_LEVEL)
     {
         COS_LOG_E("App '%s' requires API level %d, OS supports %d",
@@ -568,11 +644,15 @@ cos_result_t cos_app_install(const char *eapk_path)
                   CANTOMK6_OS_API_LEVEL);
         return COS_ERR_SDK_VERSION;
     }
-    // Concatenate path
+    // Concatenate path and verify it stays a direct child of the app dirs
     char path[COS_FS_PATH_MAX + COS_FS_NAME_MAX];
-    snprintf(path, sizeof(path), COS_APP_INSTALLED_DIR "%s", header.pkg_id);
     char data_path[COS_FS_PATH_MAX + COS_FS_NAME_MAX];
-    snprintf(data_path, sizeof(data_path), COS_APP_DATA_DIR "%s", header.pkg_id);
+    if (!_cos_app_build_path(COS_APP_INSTALLED_DIR, header.pkg_id, path, sizeof(path))
+        || !_cos_app_build_path(COS_APP_DATA_DIR, header.pkg_id, data_path, sizeof(data_path)))
+    {
+        COS_LOG_E("Invalid package id");
+        return COS_FAILED;
+    }
     COS_LOG_D("APP_PATH: %s", path);
     // Check if app exists
     if (cos_storage_is_dir(path))
@@ -611,22 +691,27 @@ cos_result_t cos_app_install(const char *eapk_path)
 
 cos_result_t cos_app_uninstall(const char *app_id)
 {
+    COS_CHECK_PTR_RETURN_VAL(app_id, COS_ERR_VAR_NULL);
     COS_LOG_D("Uninstall: %s", app_id);
 
     // Native C apps (compiled into firmware) cannot be uninstalled
     for (int ni = 0; ni < COS_NATIVE_APP_LAST; ni++)
     {
-        if (strcmp(app_id, cos_native_app_id_list[ni]) == 0)
+        if (cos_native_app_id_list[ni] && strcmp(app_id, cos_native_app_id_list[ni]) == 0)
         {
             COS_LOG_W("Native app cannot be uninstalled: %s", app_id);
             return COS_FAILED;
         }
     }
 
-    char path[COS_FS_PATH_MAX];
-    snprintf(path, sizeof(path), COS_APP_INSTALLED_DIR "%s", app_id);
-    char data_path[COS_FS_PATH_MAX];
-    snprintf(data_path, sizeof(data_path), COS_APP_DATA_DIR "%s", app_id);
+    char path[COS_FS_PATH_MAX + COS_FS_NAME_MAX];
+    char data_path[COS_FS_PATH_MAX + COS_FS_NAME_MAX];
+    if (!_cos_app_build_path(COS_APP_INSTALLED_DIR, app_id, path, sizeof(path))
+        || !_cos_app_build_path(COS_APP_DATA_DIR, app_id, data_path, sizeof(data_path)))
+    {
+        COS_LOG_E("Invalid app id");
+        return COS_FAILED;
+    }
 
     if (!cos_storage_is_dir(path))
     {
@@ -702,7 +787,7 @@ void cos_app_obj_auto_delete(lv_obj_t *obj, const char *app_id)
 const char *cos_app_get_name(const char *id)
 {
     static char buf[64];
-    if (!id)
+    if (!id || !cos_storage_is_valid_filename(id))
         return "App";
     char path[COS_FS_PATH_MAX];
     snprintf(path, sizeof(path), COS_APP_INSTALLED_DIR "%s/" COS_APP_MANIFEST_FILE_NAME, id);

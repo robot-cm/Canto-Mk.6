@@ -175,6 +175,71 @@ cos_result_t cos_pkg_read_header(const char *pkg_path, cos_pkg_header_t *header)
     return COS_OK;
 }
 
+/* Validate a package entry name: must be a relative, normalized path (no
+ * absolute root, no drive letter/backslash, no "." / ".." or empty segments)
+ * so extracting an archive can never escape output_path. */
+static bool _pkg_entry_name_is_safe(const char *name, size_t len)
+{
+    if (!name || len == 0 || len >= COS_FS_PATH_MAX)
+    {
+        return false;
+    }
+    if (name[0] == '/')
+    {
+        return false;
+    }
+
+    size_t seg_len = 0;
+    for (size_t i = 0; i < len; i++)
+    {
+        unsigned char c = (unsigned char)name[i];
+        if (c < 0x20 || c == 0x7F || c == '\\' || c == ':')
+        {
+            return false;
+        }
+        if (c == '/')
+        {
+            if (seg_len == 0)
+            {
+                return false; /* "//" or leading "/" */
+            }
+            if ((seg_len == 1 && name[i - 1] == '.')
+                || (seg_len == 2 && name[i - 2] == '.' && name[i - 1] == '.'))
+            {
+                return false;
+            }
+            seg_len = 0;
+            continue;
+        }
+        seg_len++;
+    }
+    if (seg_len == 0)
+    {
+        return false; /* trailing '/' */
+    }
+    if ((seg_len == 1 && name[len - 1] == '.')
+        || (seg_len == 2 && name[len - 2] == '.' && name[len - 1] == '.'))
+    {
+        return false;
+    }
+    return true;
+}
+
+/* Verify path stays inside root (prefix match on a path boundary). */
+static bool _pkg_path_within(const char *root, const char *path)
+{
+    size_t rlen = strlen(root);
+    while (rlen > 0 && root[rlen - 1] == '/')
+    {
+        rlen--;
+    }
+    if (rlen == 0 || strncmp(path, root, rlen) != 0)
+    {
+        return false;
+    }
+    return (path[rlen] == '/' || path[rlen] == '\0');
+}
+
 cos_result_t cos_pkg_mgr_unpack(const char *pkg_path, const char *output_path, const script_pkg_type_t pkg_type)
 {
     // Open package file
@@ -279,6 +344,13 @@ cos_result_t cos_pkg_mgr_unpack(const char *pkg_path, const char *output_path, c
         name[name_len] = '\0';
         table_pos += name_len;
 
+        if (!_pkg_entry_name_is_safe(name, name_len))
+        {
+            cos_storage_file_close(fp);
+            COS_LOG_E("Unsafe package entry name: %s", name);
+            return COS_ERR_INVALID_ARG;
+        }
+
         // Read the remaining entry fields
         uint32_t is_dir, offset, size;
         if (cos_storage_file_read(fp, &is_dir, sizeof(uint32_t)) != sizeof(uint32_t)
@@ -291,12 +363,26 @@ cos_result_t cos_pkg_mgr_unpack(const char *pkg_path, const char *output_path, c
         }
         table_pos += sizeof(uint32_t) * 3;
 
+        if (is_dir != 0 && is_dir != 1)
+        {
+            cos_storage_file_close(fp);
+            COS_LOG_E("Invalid entry type for %s", name);
+            return COS_ERR_INVALID_ARG;
+        }
+
         // Compute the offset of the next entry in the table
         uint32_t next_entry_pos = table_pos;
 
-        // Build the full output path
+        // Build the full output path and make sure it stays under output_path
         char full_path[COS_FS_PATH_MAX + COS_FS_NAME_MAX] = {0};
-        snprintf(full_path, sizeof(full_path), "%s/%s", output_path, name);
+        int full_path_len = snprintf(full_path, sizeof(full_path), "%s/%s", output_path, name);
+        if (full_path_len < 0 || (size_t)full_path_len >= sizeof(full_path)
+            || !_pkg_path_within(output_path, full_path))
+        {
+            cos_storage_file_close(fp);
+            COS_LOG_E("Package entry escapes output dir: %s", name);
+            return COS_ERR_INVALID_ARG;
+        }
 
         if (is_dir)
         {
