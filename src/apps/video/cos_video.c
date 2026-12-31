@@ -1,21 +1,19 @@
 /**
  * @file cos_video.c
- * @brief Video - native C clip viewer, Album-style UI plus a floating bar
- *        that is either a progress/seek bar or a playback-rate slider.
+ * @brief Video - native C clip viewer, Album-style UI plus a floating
+ *        progress/seek bar.
  *
  * UI (240x240 round, mirrors Album's viewer):
  *   name label                 (0,24) scrolling
  *   video frame                centred, drawn 1:1 (pre-encoded <=240 px)
  *   prev / next arrows         left/right mid
- *   floating bar  <-- NEW      bottom-mid, just above the action capsule
+ *   progress bar               bottom-mid, just above the action capsule
  *   action capsule             delete | file manager | star
  *   counter                    bottom-left
  *
- * The floating bar has two modes, toggled by a double tap on the frame
- * (Album used that gesture for the 1:1 zoom, which video does not need):
+ * The floating bar is a progress/seek bar:
  *
- *   PROGRESS  drag = seek           right-hand text = "0:12/0:43"
- *   RATE      drag = 0.2x .. 4.0x   right-hand text = "1.50x"
+ *   drag = seek, right-hand text = "0:12/0:43"
  *
  * Frames are pre-encoded by scripts/video_optimize.py (10 fps, RGB565, long
  * edge <= 240 px), so playback costs one SD read per frame and never decodes
@@ -90,49 +88,40 @@ extern uint32_t g_clip_expand_us;   /* 定义在 cos_video_player.c */
 
 /* Bottom stack, measured from the bottom edge of the 240px circle:
  *
- *   capsule   y 180..224  (44 px tall, was 56: shrunk to free vertical room)
- *   rate bar  y 158..172  (14 px, right side carries the "1.50x" label)
- *   prog bar  y 140..154  (14 px, right side carries "0:12/0:43")
+ *   capsule   y 180..220  (40 px tall)
+ *   prog bar  y 140..164  (24 px, right side carries "0:12/0:43")
  *
- * Both bars are 14 px tall so the knob (10 px) has 2 px of slack and each bar
- * is still a comfortable touch target. They are separate widgets with their
- * own value label, which removes the mode switch entirely: the progress bar
- * is always a progress bar and the rate bar is always a rate bar.
+ * The rate slider was removed, so the progress bar takes the whole band it
+ * freed: 24 px tall with a 14 px knob and a wider body, giving both a bigger
+ * touch target and finer seek resolution.
  *
- *   x: 8 .. 148 (bar body)   152 .. 196 (value label)
+ *   x: 14 .. 170 (bar body)   174 .. 222 (value label)
  */
-/* Geometry fitted to the 240px circle: every corner of both bars and of the
- * capsule is inside the circle (verified analytically), so nothing gets
- * clipped away at the rounded edges. */
-#define BAR_W              128          /* bar body width                  */
-#define BAR_H              14           /* touch height (knob is 10)       */
-#define BAR_TRACK_H        4
-#define BAR_KNOB_SZ        10
-#define BAR_X              16           /* left edge inside the circle     */
-#define BAR_VAL_X          148          /* value label left edge           */
+/* Geometry fitted to the 240px circle: every corner of the bar, its label
+ * and the capsule is inside the circle (verified analytically), so nothing
+ * gets clipped away at the rounded edges. */
+#define BAR_W              156          /* bar body width                  */
+#define BAR_H              24           /* touch height (knob is 14)       */
+#define BAR_TRACK_H        8
+#define BAR_KNOB_SZ        14
+#define BAR_X              14           /* left edge inside the circle     */
+#define BAR_VAL_X          174          /* value label left edge           */
 #define BAR_VAL_W          48
-#define BAR_PROG_Y         137          /* top edge, progress bar          */
-#define BAR_RATE_Y         153          /* top edge, rate bar              */
+#define BAR_PROG_Y         140          /* top edge, progress bar          */
 #define CAPSULE_W          132
 #define CAPSULE_H          40
 #define CAPSULE_Y          (240 - 20 - CAPSULE_H)  /* = 180 */
 
 /* Video frame band: below the name label (ends y42), above the progress bar
- * (starts y137). 46..135 = 90 px, which fits a 240x134 frame scaled to width
+ * (starts y140). 46..135 = 90 px, which fits a 240x134 frame scaled to width
  * (134 * 238/240 = 133 px tall would not fit, so the frame is centred and
  * cropped by the round view -- CLIP frames are pre-scaled to 240x134 and the
  * image is drawn with CONTAIN). */
 #define VIDEO_Y            46
 #define VIDEO_H            89
 
-/* Rate ladder 0.2x .. 4.0x, kept in permille so the low end still has
- * usable slider resolution. */
-#define RATE_MIN_MILLI     200
-#define RATE_MAX_MILLI     4000
-#define RATE_DEF_MILLI     1000
-
 /* Distance before a press becomes a drag (only used for the pressed
- * highlight). The tap/double-tap window itself is LVGL's own click streak:
+ * highlight). The tap window itself is LVGL's own click streak:
  * lv_indev compares against indev->long_press_time (400 ms default) and
  * scroll_limit (10 px) -- see _frame_event_cb. */
 #define VIDEO_DRAG_PX       16
@@ -177,15 +166,10 @@ static lv_obj_t *s_root, *s_canvas, *s_gesture, *s_name, *s_counter, *s_msg;
 static lv_obj_t *s_prev_btn, *s_next_btn, *s_capsule;
 static lv_obj_t *s_trash_btn, *s_fm_btn, *s_star_btn;
 
-/* Two independent bars instead of one that changed meaning:
- *   progress bar -> always seek, right label "0:12/0:43"
- *   rate bar     -> always 0.2x..4.0x, right label "1.50x"
- * Removing the mode switch also removes the double-tap-to-switch gesture,
- * which was the most fragile part of the old UI. */
+/* A single permanent progress bar above the capsule: drag = seek, right
+ * label "0:12/0:43". */
 static lv_obj_t *s_pbar, *s_pbar_track, *s_pbar_fill, *s_pbar_knob, *s_pbar_val;
-static lv_obj_t *s_rbar, *s_rbar_track, *s_rbar_fill, *s_rbar_knob, *s_rbar_val;
-static bool      s_bar_drag;        /* a bar is being scrubbed right now */
-static int       s_rate_milli = RATE_DEF_MILLI;
+static bool      s_bar_drag;        /* the bar is being scrubbed right now */
 
 /* playback */
 static clip_player_t *s_player;
@@ -484,19 +468,13 @@ static void _update_bar(void);
 static void _play_start(void);
 static void _play_stop(void);
 
-/* Frame interval for the current rate: native interval / rate. */
+/* Frame interval for playback: the clip's native frame interval. */
 static uint32_t _tick_ms(void)
 {
-    uint32_t base = clip_frame_ms(s_player);
-    uint32_t ms = (uint32_t)(((uint64_t)base * 1000u) / (uint32_t)s_rate_milli);
+    uint32_t ms = clip_frame_ms(s_player);
     if (ms < 5) ms = 5;                  /* never spin the UI task       */
-    if (ms > 2000) ms = 2000;            /* 0.2x of a 10fps clip = 500ms */
+    if (ms > 2000) ms = 2000;
     return ms;
-}
-
-static void _apply_timer_rate(void)
-{
-    if (s_play_timer) lv_timer_set_period(s_play_timer, _tick_ms());
 }
 
 /* Decode the current frame into the player's RGB565 buffer and hand it to the
@@ -696,7 +674,6 @@ static void _play_start(void)
         s_play_timer = lv_timer_create(_play_tick, _tick_ms(), NULL);
     } else {
         lv_timer_resume(s_play_timer);
-        _apply_timer_rate();
     }
     if (!s_load_timer) {
         s_load_timer = lv_timer_create(_load_tick, CLIP_LOAD_TICK_MS, NULL);
@@ -730,7 +707,7 @@ static void _seek_frame(int idx)
 }
 
 /* ------------------------------------------------------------------ */
-/* Floating bar: progress (seek) <-> rate                             */
+/* Floating progress bar: drag to seek                                */
 /* ------------------------------------------------------------------ */
 
 static void _show_counter(void)
@@ -749,9 +726,9 @@ static void _fmt_time(char *out, size_t sz, uint32_t ms)
     snprintf(out, sz, "%u:%02u", (unsigned)(s / 60u), (unsigned)(s % 60u));
 }
 
-/* Repaint both bars from state. Knob position here and the one the drag
- * handler writes use the same units, so scrubbed and played positions agree
- * to the pixel. */
+/* Repaint the progress bar from state. Knob position here and the one the
+ * drag handler writes use the same units, so scrubbed and played positions
+ * agree to the pixel. */
 static void _update_bar(void)
 {
     const int32_t span = BAR_W - BAR_KNOB_SZ;
@@ -776,25 +753,6 @@ static void _update_bar(void)
         _fmt_time(dur, sizeof(dur), clip_duration_ms(s_player));
         lv_label_set_text_fmt(s_pbar_val, "%s/%s", cur, dur);
     }
-
-    /* rate bar: always the playback rate */
-    if (s_rbar && s_rbar_fill && s_rbar_knob) {
-        t = (int32_t)(((int64_t)(s_rate_milli - RATE_MIN_MILLI) * span) /
-                      (int64_t)(RATE_MAX_MILLI - RATE_MIN_MILLI));
-        if (t < 0) t = 0;
-        if (t > span) t = span;
-        lv_obj_set_width(s_rbar_fill, t + BAR_KNOB_SZ / 2);
-        lv_obj_set_x(s_rbar_knob, t);
-    }
-    if (s_rbar_val) {
-        /* LV_USE_FLOAT=0 disables %f in lv_vsnprintf: a float format prints
-         * "x" with no digits. Format permille by hand:
-         * 1000 -> "1.00x", 2500 -> "2.50x", 200 -> "0.20x". */
-        uint32_t whole = (uint32_t)s_rate_milli / 1000u;
-        uint32_t frac  = (uint32_t)s_rate_milli % 1000u / 10u;
-        lv_label_set_text_fmt(s_rbar_val, "%lu.%02lux",
-                              (unsigned long)whole, (unsigned long)frac);
-    }
 }
 
 /* Progress bar scrubbing: touch x (bar-local, knob-centre units) -> frame. */
@@ -809,20 +767,6 @@ static void _pbar_from_point(int32_t x)
     if (total <= 0) return;
     int idx = (int)(((int64_t)x * (int64_t)(total - 1)) / span);
     _seek_frame(idx);
-}
-
-/* Rate bar scrubbing: touch x -> permille rate, applied immediately. */
-static void _rbar_from_point(int32_t x)
-{
-    const int32_t span = BAR_W - BAR_KNOB_SZ;
-    if (span <= 0) return;
-    if (x < 0) x = 0;
-    if (x > span) x = span;
-
-    s_rate_milli = (int)(((int64_t)(RATE_MAX_MILLI - RATE_MIN_MILLI) * x) / span)
-                   + RATE_MIN_MILLI;
-    _apply_timer_rate();
-    _update_bar();
 }
 
 static void _pbar_event_cb(lv_event_t *e)
@@ -854,45 +798,8 @@ static void _pbar_event_cb(lv_event_t *e)
     }
 }
 
-static void _rbar_event_cb(lv_event_t *e)
-{
-    lv_event_code_t code = lv_event_get_code(e);
-    lv_indev_t *indev = lv_indev_active();
-    if (!indev) return;
-
-    lv_point_t p;
-    lv_indev_get_point(indev, &p);
-    lv_area_t area;
-    lv_obj_get_coords(s_rbar, &area);
-    int32_t lx = p.x - area.x1 - BAR_KNOB_SZ / 2;
-
-    if (code == LV_EVENT_PRESSED) {
-        s_bar_drag = true;
-        _rbar_from_point(lx);
-    } else if (code == LV_EVENT_PRESSING) {
-        if (s_bar_drag) _rbar_from_point(lx);
-    } else if (code == LV_EVENT_RELEASED || code == LV_EVENT_PRESS_LOST) {
-        if (s_bar_drag) {
-            _rbar_from_point(lx);
-            s_bar_drag = false;
-        }
-    }
-}
-
-/* Kept for the double-tap handler: with two permanent bars there is no mode
- * to switch any more, so a double tap simply nudges the rate back to 1.00x.
- * That keeps the gesture useful without resurrecting the fragile mode state. */
-static void _bar_toggle_mode(void)
-{
-    if (s_rate_milli == RATE_DEF_MILLI) return;
-    s_rate_milli = RATE_DEF_MILLI;
-    _apply_timer_rate();
-    _update_bar();
-    COS_LOG_I("Video: rate reset to 1.00x");
-}
-
 /* ------------------------------------------------------------------ */
-/* Frame gestures: tap = play/pause, double tap = switch bar mode     */
+/* Frame gestures: tap = play/pause                                   */
 /* ------------------------------------------------------------------ */
 
 static int      s_press_x, s_press_y;
@@ -902,18 +809,12 @@ static bool     s_dragging;
  *
  * Uses LVGL's OWN click recognition instead of a hand-rolled timer:
  *   LV_EVENT_SHORT_CLICKED  -> play / pause
- *   LV_EVENT_DOUBLE_CLICKED -> swap the bar between progress and rate
  *
- * lv_indev decides these for us (indev_proc_short_click): a click streak
+ * lv_indev decides this for us (indev_proc_short_click): a click streak
  * resets on a time gap or a move beyond scroll_limit, and the event is the
  * same one every widget in the framework gets. The previous version compared
  * timestamps against its own window and could not fire at all when the two
- * presses were delivered far enough apart -- which is exactly the "double tap
- * rarely works" symptom.
- *
- * A plain tap only reaches SHORT_CLICKED after the streak resolves, and
- * DOUBLE_CLICKED is sent for the second click, so the single-tap action never
- * runs for the first half of a double tap. No undo, no flicker. */
+ * presses were delivered far enough apart. */
 static void _frame_event_cb(lv_event_t *e)
 {
     lv_event_code_t code = lv_event_get_code(e);
@@ -930,10 +831,6 @@ static void _frame_event_cb(lv_event_t *e)
             _play_start();
         }
         COS_LOG_I("Video: tap -> %s", s_playing ? "play" : "pause");
-        return;
-    }
-    if (code == LV_EVENT_DOUBLE_CLICKED) {
-        _bar_toggle_mode();
         return;
     }
 
@@ -1028,6 +925,13 @@ static void _teardown_player(void)
         s_load_timer = NULL;
     }
     s_dragging = false;
+    /* s_canvas displays &s_player->rgb_dsc, whose data points at
+     * s_player->rgb. Detach it BEFORE freeing the player: switching clips
+     * (prev/next, delete, FM) frees s_player while the new clip's first
+     * segment is still loading, so _render_frame() may not replace the src
+     * yet (or clip_open() may fail entirely). Leaving the dangling descriptor
+     * on s_canvas makes LVGL's next redraw read freed memory and crash. */
+    if (s_canvas) lv_image_set_src(s_canvas, NULL);
     if (s_player) {
         clip_close(s_player);
         s_player = NULL;
@@ -2234,9 +2138,9 @@ static lv_obj_t *_make_img_btn(lv_obj_t *parent, int w, int h, uint32_t bg,
     return btn;
 }
 
-/* The floating bar: a slim pill above the capsule. It is one touch target;
- * the knob/fill are redrawn from state on every frame. */
-/* Build one bar (container + track + fill + knob) at an absolute y.
+/* The floating progress bar: a pill above the capsule. It is one touch
+ * target; the knob/fill are redrawn from state on every frame.
+ * Build one bar (container + track + fill + knob) at an absolute y.
  * Returns the container; the caller keeps track/fill/knob via out params. */
 static lv_obj_t *_make_bar(lv_obj_t *parent, int y,
                            lv_obj_t **track, lv_obj_t **fill,
@@ -2312,21 +2216,16 @@ static lv_obj_t *_make_bar_label(lv_obj_t *parent, int y, int h)
     return lbl;
 }
 
-/* Two permanent bars, stacked above the action capsule:
+/* A single progress bar above the action capsule:
  *   progress (blue) with "0:12/0:43" on the right
- *   rate     (amber) with "1.50x"     on the right
- * Having both visible at once removes the old mode switch entirely. */
+ * The removed rate bar freed the whole band, so this bar is taller and wider
+ * than the pair used to be. */
 static void _build_bar(lv_obj_t *parent)
 {
     _make_bar(parent, BAR_PROG_Y, &s_pbar_track, &s_pbar_fill,
               &s_pbar_knob, _pbar_event_cb, _UI_ACCENT);
     s_pbar = lv_obj_get_parent(s_pbar_track);
     s_pbar_val = _make_bar_label(parent, BAR_PROG_Y, BAR_H);
-
-    _make_bar(parent, BAR_RATE_Y, &s_rbar_track, &s_rbar_fill,
-              &s_rbar_knob, _rbar_event_cb, _UI_STAR_ON);
-    s_rbar = lv_obj_get_parent(s_rbar_track);
-    s_rbar_val = _make_bar_label(parent, BAR_RATE_Y, BAR_H);
 }
 
 static void _build_ui(cos_activity_t *act)
@@ -2371,9 +2270,8 @@ static void _build_ui(cos_activity_t *act)
     lv_obj_clear_flag(s_gesture, LV_OBJ_FLAG_SCROLLABLE);
     lv_obj_add_flag(s_gesture, LV_OBJ_FLAG_CLICKABLE);
     /* LVGL's own click recognition drives the taps: SHORT_CLICKED is the
-     * single tap, DOUBLE_CLICKED the second one of a pair. See _frame_event_cb. */
+     * single tap (play / pause). See _frame_event_cb. */
     lv_obj_add_event_cb(s_gesture, _frame_event_cb, LV_EVENT_SHORT_CLICKED, NULL);
-    lv_obj_add_event_cb(s_gesture, _frame_event_cb, LV_EVENT_DOUBLE_CLICKED, NULL);
     lv_obj_add_event_cb(s_gesture, _frame_event_cb, LV_EVENT_PRESSED, NULL);
     lv_obj_add_event_cb(s_gesture, _frame_event_cb, LV_EVENT_PRESSING, NULL);
     lv_obj_add_event_cb(s_gesture, _frame_event_cb, LV_EVENT_RELEASED, NULL);
@@ -2385,12 +2283,12 @@ static void _build_ui(cos_activity_t *act)
     s_next_btn = _make_btn(s_root, 30, 56, _UI_BTN_BG, LV_ALIGN_RIGHT_MID, -2, 0,
                            _next_cb, RI_ARROW_RIGHT_S_LINE);
 
-    /* floating progress / rate bar, above the capsule */
+    /* floating progress bar, above the capsule */
     _build_bar(s_root);
 
     /* bottom action capsule: delete + file manager + stars.
-     * Shrunk from 156x56 to 140x44: the two bars above it need the vertical
-     * room, and the round panel clips the capsule's lower corners anyway. */
+     * Kept at 132x40 so the progress bar above it has room and the round
+     * panel clips the capsule's lower corners anyway. */
     s_capsule = lv_obj_create(s_root);
     lv_obj_remove_style_all(s_capsule);
     lv_obj_set_size(s_capsule, CAPSULE_W, CAPSULE_H);
@@ -2517,11 +2415,6 @@ static void _on_destroy(cos_activity_t *act)
     s_pbar_fill = NULL;
     s_pbar_knob = NULL;
     s_pbar_val = NULL;
-    s_rbar = NULL;
-    s_rbar_track = NULL;
-    s_rbar_fill = NULL;
-    s_rbar_knob = NULL;
-    s_rbar_val = NULL;
     s_act = NULL;
 }
 

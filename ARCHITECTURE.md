@@ -15,10 +15,10 @@
 3. **可安装的 UI App 是 JavaScript**，经 JerryScript 引擎在 C 侧用 SNI 桥接调用 LVGL；
    资源（`.js` + `manifest.json` + `icon.bin`）打包为 `.eapk`，存于 Flash 内 SPIFFS
    （挂载为 `/sdcard`；默认是内部 SPIFFS，**插入物理 SD 卡时 `board_sd` 会覆盖挂载为真实 SD 卡**，
-   无卡时退回 SPIFFS。详见 `agent-experience.md` §17）。
+   无卡时退回 SPIFFS。详见 `docs/agent-experience.md` §17）。
    **但本系统同时包含若干内置原生 C App**（Texthub、Album、Control Center 等），它们直接编译进
    Flash（`COS_NATIVE_APP_*` 枚举，`src/framework/app/cos_app_list.h`），**不是** `.eapk`，
-   图标走 `/sdcard/theme/icons/*.bin`。详见 `agent-experience.md` §9（Texthub 改回原生 C）、§12（Album 改回原生 C）。
+   图标走 `/sdcard/theme/icons/*.bin`。详见 `docs/agent-experience.md` §9（Texthub 改回原生 C）、§12（Album 改回原生 C）。
 4. **Shell 属于 Core，不依赖 SD/脚本。** 即使脚本引擎崩溃，底层 Shell 仍可用。
 5. **ESP-IDF v5.3.1**，目标 `XIAO ESP32-S3`（ESP32-S3R8：8MB Flash / 8MB PSRAM）。
    普通版，**无** Sense 摄像头/麦克风/板载 SD。
@@ -63,7 +63,7 @@ JERRY_CPOINTER_32_BIT=1     # 要求 8 字节对齐
 - **`CONFIG_LV_CONF_SKIP=y`**（`port/esp32s3/sdkconfig`）：`lv_conf.h` 整个被跳过，
   `lv_conf_internal.h` 直接吃 Kconfig 默认值 + `sdkconfig` 覆盖。改 LVGL 配置先
   `grep CONFIG_LV_CONF_SKIP sdkconfig` 确认，再去改 `sdkconfig`/`Kconfig`，**不要改 `lv_conf.h`**
-  （改了也不生效，见 `agent-experience.md` §15 / §27 Watchface 崩溃复盘）。
+  （改了也不生效，见 `docs/agent-experience.md` §15 / §27 Watchface 崩溃复盘）。
 - 对应 `lv_conf.h` 里的开关在 sdkconfig 中是 `CONFIG_LV_*` 形式，例如
   `CONFIG_LV_FONT_FMT_TXT_LARGE_LIMIT`、`CONFIG_LV_USE_BIDI`、`CONFIG_LV_USE_ARABIC_PERSIAN_CHARS`、
   `CONFIG_LV_DRAW_SW_ASM_NONE`、`CONFIG_LV_USE_OWN_POSIX`。
@@ -73,7 +73,7 @@ JERRY_CPOINTER_32_BIT=1     # 要求 8 字节对齐
 ## 2. 目录结构
 
 ```
-CantoMk6-fork-stable/
+Canto-Mk.6/
 ├── port/esp32s3/                # 板级（真机）专属，非 Core
 │   ├── CMakeLists.txt           # 全量编译 src/ + JerryScript + 字体
 │   ├── partitions.csv           # 分区表（无 OTA，单 factory）
@@ -90,6 +90,7 @@ CantoMk6-fork-stable/
 │   ├── kernel/
 │   │   ├── core/cos_core.c      # 系统初始化 + 主循环 + activity 根
 │   │   ├── memory/              # cos_mem.h/c（分配器抽象、追踪）
+│   │   ├── shell/               # 底层 USB/UART Shell（cos_shell + 框架）
 │   │   └── ...
 │   ├── framework/
 │   │   ├── app/                 # App 生命周期（cos_app.h/c）
@@ -101,7 +102,7 @@ CantoMk6-fork-stable/
 │   ├── services/                # Wi-Fi / 存储 / 插件 / 网络 / 代理
 │   │   └── plugin/              # cos_plugin_manager（扫描 eapk）
 │   ├── ui/                      # System UI 组件（基于 LVGL）
-│   ├── shell/                   # 底层 USB/UART Shell
+│   ├── test/                    # 系统功能测试框架与用例（sys.test）
 │   ├── port/memory/mem_mgr.h/c  # PSRAM 大块分配管理器
 │   └── ...
 ├── apps/                        # 预置 App 源码（.js + manifest.json + icon.bin）
@@ -110,8 +111,11 @@ CantoMk6-fork-stable/
 ├── resources/                   # 编译进 Flash 的字体/图标/图片（C 数组）
 │   └── font/  images/  ...
 ├── third_party/                 # lvgl / jerryscript / cJSON（源码编入）
-├── scripts/                     # cos_pkg_builder.py 等打包工具
-└── eapk-target/  examples-sdcard/   # 打包产物与示例
+├── scripts/                     # 打包 / 资源生成 / 检查工具
+├── docs/                        # 规范、架构说明、开发经验、specs 与配图
+├── hardware/                    # 硬件资料（3D 模型与适配器生成脚本）
+├── simulator/                   # 桌面模拟器（SDL2）
+└── eapk-target/  examples-sdcard/   # 打包产物与示例 SD 卡
 ```
 
 **构建事实**：`port/esp32s3/main/CMakeLists.txt` 用 `file(GLOB_RECURSE src/**/*.c)`
@@ -130,7 +134,7 @@ CantoMk6-fork-stable/
    ├─ cos_malloc / cos_free / cos_realloc / cos_calloc   (cos_mem.h)
    │     └─ `cos_mem_auto.c`：每次分配前置 8 字节头(`COS_MEM_HEADER_MAGIC=0xE5A0`)；
    │        `cos_free` 校验 magic，foreign pointer(非 cos 分配)直接拒绝并泄漏(计数见
-   │        `agent-experience.md` §3)；可开追踪(COS_MEM_TRACK_ENABLE)
+   │        `docs/agent-experience.md` §3)；可开追踪(COS_MEM_TRACK_ENABLE)
    │        与 LVGL stdlib 替换(COS_OVERRIDE_LVGL_STDLIB_MALLOC_ENABLE)
    │
    ├─ mem_mgr_alloc / mem_mgr_free   (port/memory/mem_mgr.h)
@@ -174,7 +178,7 @@ CantoMk6-fork-stable/
 - **可安装 App** = **JavaScript 脚本** + `manifest.json` + `icon.bin`。
 - 打包为 `.eapk`（由 `scripts/cos_pkg_builder.py` 生成），存于 SPIFFS `/sdcard/apps/...`。
 - **内置系统 App**（Texthub / Album / Control Center 等）= 原生 C，编译进 Flash
-  (`COS_NATIVE_APP_*`)，不打包为 `.eapk`，入口由 C 直接注册（见 `agent-experience.md` §9 / §12）。
+  (`COS_NATIVE_APP_*`)，不打包为 `.eapk`，入口由 C 直接注册（见 `docs/agent-experience.md` §9 / §12）。
 - 运行时经 **JerryScript** 执行；JS 通过 **SNI（Script Native Interface）** 调用 C 侧 LVGL/服务。
 
 ### 4.2 三层管理架构
@@ -399,7 +403,7 @@ drv、main.c 板级函数、PM 保持、swipe 等）都不编译，产物与改�
    不要扩大 draw buffer 或改 PSRAM 分配策略而不重新验证 internal largest-free-block。
 5. **改构建**：编辑 `port/esp32s3/main/CMakeLists.txt`；
    字体（~2MB+）编进 Flash，留意 factory 余量。
-6. **Shell 命令**：加到底层 Shell（`src/shell/`），保证不依赖 SD/脚本即可运行。
+6. **Shell 命令**：加到底层 Shell（`src/kernel/shell/`），保证不依赖 SD/脚本即可运行。
 
 ---
 
@@ -418,5 +422,5 @@ drv、main.c 板级函数、PM 保持、swipe 等）都不编译，产物与改�
 | 插件管理 | `src/services/plugin/cos_plugin_manager.h` |
 | USB MSC App | `src/apps/usb_msc/cos_usb_msc*.c/.h` |
 | USB MSC 板级支持 | `port/esp32s3/main/main.c`（`board_sd_*` / `board_pm_usb_msc_*`） |
-| 底层 Shell | `src/shell/` |
+| 底层 Shell | `src/kernel/shell/` |
 | 打包 | `scripts/cos_pkg_builder.py` |

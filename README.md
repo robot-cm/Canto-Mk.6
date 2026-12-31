@@ -78,7 +78,7 @@
 
 ## GUI 设计规范（Material 3）
 
-GUI 统一到 **Material 3 暗色方案**：单一品牌种子色 `0x2094FA` 经离线算法生成完整 tonal palette，固件只保留静态 token，运行时零取色计算。规范依据见 [docs/m3.md](docs/m3.md)，改造指引见 [SKILLS/SKILL.md](SKILLS/SKILL.md)。
+GUI 统一到 **Material 3 暗色方案**：单一品牌种子色 `0x2094FA` 经离线算法生成完整 tonal palette，固件只保留静态 token，运行时零取色计算。规范依据见 [docs/m3.md](docs/m3.md)，改造指引见 [docs/lvgl-design.md](docs/lvgl-design.md)。
 
 ### 设计 token（[src/ui/theme/cos_theme.h](src/ui/theme/cos_theme.h)）
 - **颜色**：26 个 M3 color roles（`C_PRIMARY` / `C_ON_SURFACE` / `C_SURFACE_CONTAINER_*` 等）。在 RGB565 下已确认 `surface` 与 `surface-variant` 不并色。
@@ -99,7 +99,7 @@ GUI 统一到 **Material 3 暗色方案**：单一品牌种子色 `0x2094FA` 经
 ### 涉及范围
 - 主题注入点 `cos_core.c`：`cos_theme_set(C_PRIMARY, C_SECONDARY, default_font)`，不再硬编码 `LV_PALETTE_BLUE/RED`。
 - 集中样式 `cos_theme.c`、表冠焦点 `cos_crown.c`。
-- 应用颜色/圆角迁移覆盖 texthub、video、album、notepad、dictionary、calendar、gallery、files、settings、flash_light、profmonitor、eqsolver、spotify、power_off 等产品级应用；`apps/test/` 测试代码保留原值。Spotify 品牌绿 `0x1ED760` 作为品牌图形例外保留。
+- 应用颜色/圆角迁移覆盖 texthub、video、album、notepad、dictionary、calendar、gallery、files、settings、flash_light、profmonitor、eqsolver、spotify、power_off 等产品级应用；`src/test/` 测试代码保留原值。Spotify 品牌绿 `0x1ED760` 作为品牌图形例外保留。
 - JS 应用 stopwatch / timer / breach 的装饰性动画已精简（`apps/` 为源码，改动后需重打 `.eapk`，见下节）。
 
 ## 刷机说明
@@ -353,7 +353,7 @@ SDL_VIDEODRIVER=dummy ./cantomk6os_sim --<flag>        # Ubuntu
 - 统一到 M3 暗色方案：单一品牌种子色 `0x2094FA` → 离线生成 tonal palette → 静态 token，运行时零取色计算；新增离线生成器 `scripts/gen_m3_palette.py` 与设计文档 `docs/m3.md`。
 - 建立唯一 token 表（`cos_theme.h`）：M3 color roles / shape scale / type scale / motion tokens；原 COS / WOS / liquid-glass / theme-manager 四套主题体系合并到同一套角色，主题注入点 `cos_core.c` 不再硬编码 `LV_PALETTE_BLUE/RED`。
 - 表冠可见焦点：当前滚动目标显示 2px `C_PRIMARY` 轮廓并 100ms 淡入，满足 M3 可访问性要求。
-- 圆角收敛 + 颜色迁移：产品级应用的魔法数圆角统一到 `SHAPE_*`，硬编码颜色统一到 M3 token；`apps/test/` 保留原值，Spotify 品牌绿作为图形例外保留。
+- 圆角收敛 + 颜色迁移：产品级应用的魔法数圆角统一到 `SHAPE_*`，硬编码颜色统一到 M3 token；`src/test/` 保留原值，Spotify 品牌绿作为图形例外保留。
 - 性能清理：`shadow_width` 全为 0、去模糊/渐变；删除循环呼吸、打字机、Glitch、逐控件 fade-in、按压缩放等装饰性动画；新增轻量状态反馈（按钮 state layer 100ms、开关/滑块 150ms、JS 按压脉冲一次性约 140ms）；`COS_MOTION_DISABLE=1` 可一键关闭 C 层过渡。
 - LVGL 9 API：`lv_anim_set_time` 全量迁移为 `lv_anim_set_duration`。
 - 验证：模拟器构建通过，`ui_framework` 54/0、`ui_framework_demo` 24/0、`launcher` 40/0、`ui_js` 24/0 无失败项。
