@@ -55,6 +55,9 @@ jobs:
           name: simulator-linux
           path: dist/
           if-no-files-found: error
+          # fs/.sys 是隐藏目录(系统配置/已安装应用/系统资源),默认会被排除,
+          # 缺失会导致启动后 App 页面空白
+          include-hidden-files: true
 
   # ──────────────────────────────────────────────────────────────────────────
   # 模拟器 · Windows（MSYS2/MinGW + SDL2，产物：exe + SDL2.dll + fs/）
@@ -109,6 +112,9 @@ jobs:
           name: simulator-windows
           path: dist/
           if-no-files-found: error
+          # fs/.sys 是隐藏目录(系统配置/已安装应用/系统资源),默认会被排除,
+          # 缺失会导致启动后 App 页面空白
+          include-hidden-files: true
 
   # ──────────────────────────────────────────────────────────────────────────
   # 固件 · ESP32-S3（ESP-IDF v5.3.1）
