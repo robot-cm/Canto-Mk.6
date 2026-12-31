@@ -148,6 +148,7 @@ simulator/
 ├── lv_conf.h / cos_platform_config.h
 ├── esp_shim/               # ESP-IDF 垫片（heap_caps / sntp / FreeRTOS，供 ProfMonitor 采样）
 ├── scenarios/              # 数据驱动场景 JSON（新增测试无需改 C 代码）
+├── web/                    # Web 外壳：index.html（圆形表盘 UI/屏幕按键/日志）
 ├── tools/version.py        # jerryscript 版本号桩
 ├── test_sim.sh             # 一键构建 + headless 自检脚本
 └── build/                  # 构建输出（含 fs/ 模拟文件系统，git 忽略）
@@ -328,7 +329,23 @@ SDL_VIDEODRIVER=dummy ./cantomk6os_sim --<flag>        # Ubuntu
 
 `test_sim.sh` 依次运行上述探针及 `demo_journal`、`hot_reload` 场景；`audit_probe` 为条件步。
 
-### 8. 常见问题
+### 8. Web 模拟器（WASM）
+
+同一套模拟器代码（`simulator/main.c` + Core + LVGL + JerryScript）经 Emscripten 编译成**单个自包含 `index.html`**（`-sSINGLE_FILE=1` 把 `.wasm` 与预载 `.data` 全部 base64 内联），双击即可运行，无需 HTTP 服务器或 Python。SDL2 由 Emscripten 内置端口映射到 Canvas，主循环改为 `emscripten_set_main_loop()`，文件系统经 `--preload-file` 挂到 MEMFS 根 `/`。
+
+前置：Emscripten SDK（`emcc` 在 `PATH` 中）、CMake、Ninja、Python 3。
+
+```
+source /path/to/emsdk/emsdk_env.sh
+emcmake cmake -S simulator -B build/sim-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/sim-web -j"$(nproc)"
+
+# 直接用浏览器打开 build/sim-web/dist/index.html（无需服务器）
+```
+
+产物是单文件 `build/sim-web/dist/index.html`。页面右侧提供与桌面版等价的屏幕按钮（表冠 ±、表冠按下、侧键、C/L/H/R/W 热键），画布支持鼠标/触摸（拖动=滑动、点击=点按），滚轮=表冠，中键=表冠按下。热重载（`--hot-reload`）、场景目录子进程模式与网络服务未做 Web 适配。详见 [BUILD.md](BUILD.md) 第 8 节。
+
+### 9. 常见问题
 
 - **`0xC0000135` / 退出码 `-1073741515`**：Windows 找不到 `SDL2.dll`，把 `%CONDA_PREFIX%\Library\bin` 加进 `PATH`。
 - **窗口全黑 / 放着不动就黑屏**：模拟器已禁用自动熄屏；若仍异常，确认 `simulator/lv_conf.h` 里 `LV_SDL_ACCELERATED` 为 `0`（软件渲染）。

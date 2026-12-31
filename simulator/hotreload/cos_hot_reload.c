@@ -29,7 +29,9 @@
 #include <process.h>
 #else
 #include <dirent.h>
+#ifndef __EMSCRIPTEN__
 #include <sys/wait.h>
+#endif
 #include <unistd.h>
 #endif
 
@@ -287,7 +289,12 @@ static int _hr_list_dirs(char names[][32], int cap)
  * _spawnv(P_WAIT)/fork+execv 完全绕过 shell 引号规则。 */
 static int _hr_run_packer(const char *src_dir, const char *out_eapk)
 {
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+    /* Browser build has no subprocess support: hot-reload is unavailable. */
+    (void)src_dir;
+    (void)out_eapk;
+    return 1;
+#elif defined(_WIN32)
     const char *argv[7];
     argv[0] = COS_HOT_RELOAD_PYTHON;
     argv[1] = COS_HOT_RELOAD_PACKER;

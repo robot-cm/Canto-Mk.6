@@ -16,6 +16,9 @@
 #else
 #include <unistd.h>
 #endif
+#ifdef __EMSCRIPTEN__
+#include <emscripten.h>
+#endif
 
 #include "lvgl.h"
 #include "drivers/sdl/lv_sdl_window.h"
@@ -73,7 +76,7 @@
 
 #ifdef _WIN32
 #include <process.h>        /* _spawnv：场景目录模式按独立进程执行 */
-#else
+#elif !defined(__EMSCRIPTEN__)
 #include <unistd.h>
 #include <sys/wait.h>
 #endif
@@ -101,7 +104,7 @@ static LONG WINAPI _crash_filter(EXCEPTION_POINTERS *ep)
 }
 #endif /* _WIN32 */
 
-#if !defined(_WIN32) && !defined(__SANITIZE_ADDRESS__)
+#if !defined(_WIN32) && !defined(__EMSCRIPTEN__) && !defined(__SANITIZE_ADDRESS__)
 /* Crash localizer for Linux: on SIGSEGV/SIGBUS/SIGABRT dump the faulting
  * address and a backtrace so the reporter can map it with addr2line, mirroring
  * the Windows _crash_filter above (issue #3: Ubuntu builds die with a bare
@@ -386,7 +389,18 @@ static void sim_reboot(void)
     g_running = 0;
 }
 
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+/* Web build: the browser is the only input source; there is no stdin console. */
+static void sim_console_init(void)
+{
+    g_console = 0;
+}
+
+static int sim_console_getch(void)
+{
+    return -1;
+}
+#elif defined(_WIN32)
 #include <conio.h>
 #include <io.h>
 
@@ -2052,6 +2066,35 @@ static int _sim_dispatch_hotkey(int sym)
     }
 }
 
+#ifdef __EMSCRIPTEN__
+/* ── 浏览器侧屏幕按键（HTML 外壳调用）──────────────────────────────
+ * 与 SDL 事件过滤器里的硬件映射保持一致：
+ *   sim_web_hotkey(sym)   → 热键（SDLK_c/l/r/h/w/ESCAPE 等）
+ *   sim_web_crown(delta)  → 表冠旋转
+ *   sim_web_crown_press() → 表冠按下
+ *   sim_web_side_press()  → 侧键
+ * 这些入口走与真机/桌面模拟器相同的 Core API，避免在 JS 里重复业务逻辑。 */
+EMSCRIPTEN_KEEPALIVE void sim_web_hotkey(int sym)
+{
+    (void)_sim_dispatch_hotkey(sym);
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_web_crown(int delta)
+{
+    cos_crown_encoder_report((cos_crown_encoder_diff_t)delta);
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_web_crown_press(void)
+{
+    cos_crown_button_report(COS_BUTTON_STATE_CLICKED);
+}
+
+EMSCRIPTEN_KEEPALIVE void sim_web_side_press(void)
+{
+    cos_side_button_report(COS_BUTTON_STATE_CLICKED);
+}
+#endif /* __EMSCRIPTEN__ */
+
 static int SDLCALL _sim_sdl_event_filter(void *userdata, SDL_Event *event)
 {
     (void)userdata;
@@ -2852,7 +2895,10 @@ static int _sc_host_run_child(const char *file)
 {
     if (!g_sim_exe || !file)
         return -1;
-#ifdef _WIN32
+#if defined(__EMSCRIPTEN__)
+    (void)file;
+    return -1;   /* 浏览器构建不支持 fork/exec 子进程 */
+#elif defined(_WIN32)
     const char *args[4] = { g_sim_exe, "--scenario", file, NULL };
     return (_spawnv(_P_WAIT, g_sim_exe, args) == 0) ? 0 : 1;
 #else
@@ -3066,6 +3112,17 @@ static void _sim_resolve_fs_root(const char *argv0)
     printf("[WARN] [Sim] fs/ not found (baked root unavailable); App list may be empty\n");
 }
 
+#ifdef __EMSCRIPTEN__
+/* One frame of the browser-owned main loop: same work as the native while loop
+ * minus the nanosleep (the browser already paces callbacks to the display). */
+static void sim_web_frame(void)
+{
+    sim_console_poll();
+    (void)cos_main_loop();
+    cos_hot_reload_poll();
+}
+#endif
+
 int main(int argc, char *argv[])
 {
     g_sim_exe = argv[0];
@@ -3205,6 +3262,13 @@ int main(int argc, char *argv[])
      *   1) 轮询串口 shell（stdin 非 TTY 时为空操作）
      *   2) cos_main_loop()：分发 tick + lv_timer_handler()
      *   3) 按返回值休眠，避免忙等 */
+#ifdef __EMSCRIPTEN__
+    /* Web: hand the loop to the browser. simulate_infinite_loop=1 unwinds the
+     * C stack once the browser owns the callback (the return below is only for
+     * compiler completeness). */
+    emscripten_set_main_loop(sim_web_frame, 0, 1);
+    return 0;
+#else
     while (g_running) {
         /* Poll the shell console (no-op when stdin is not a TTY) */
         sim_console_poll();
@@ -3230,4 +3294,5 @@ int main(int argc, char *argv[])
 
     printf("\nSimulator terminated.\n");
     return 0;
+#endif /* __EMSCRIPTEN__ */
 }

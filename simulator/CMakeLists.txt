@@ -45,7 +45,12 @@ get_filename_component(PROJECT_ROOT "${PROJECT_ROOT}" ABSOLUTE)
 set(CONDA_PREFIX $ENV{CONDA_PREFIX})
 
 # ── SDL2(Windows: conda elenixos;Linux: 系统 libsdl2-dev) ─────
-if(WIN32)
+# Web (Emscripten): SDL2 由 Emscripten 内置端口提供(-sUSE_SDL=2),
+# 头文件来自 emsdk sysroot,无需 find_package/pkg-config。
+if(EMSCRIPTEN)
+    set(SDL2_LIBRARIES    "")
+    set(SDL2_INCLUDE_DIRS "")
+elseif(WIN32)
     # conda 的 SDL2Config.cmake 在 $CONDA_PREFIX/Library/cmake,
     # 同时提供 SDL2::SDL2 目标与 SDL2_* 兼容变量。
     if(CONDA_PREFIX)
@@ -92,8 +97,14 @@ set(JERRY_CPOINTER_32_BIT   ON  CACHE BOOL   "jerry 32-bit compressed pointers" 
 set(JERRY_GLOBAL_HEAP_SIZE  "512" CACHE STRING "jerry global heap size (KB)"    FORCE)
 # 压制 jerry 自己的 -Werror 墙(jerry 用 EXTERNAL_COMPILE_FLAGS 钩子追加,
 # 必须逐项 -Wno-error=<w>;jerry 的 -W 旗标清单见 jerryscript/CMakeLists.txt)
-set(EXTERNAL_COMPILE_FLAGS
-    "-Wno-error=all -Wno-error=extra -Wno-error=format-nonliteral -Wno-error=init-self -Wno-error=sign-conversion -Wno-error=format-security -Wno-error=missing-declarations -Wno-error=shadow -Wno-error=strict-prototypes -Wno-error=undef -Wno-error=old-style-definition -Wno-error=logical-op"
+# 注意：-Wno-error=logical-op 是 GCC 专有警告，clang(emcc) 会报
+# unknown-warning-option（叠加 jerry 的 -Werror 后直接编译失败），Web 构建去掉它。
+set(_JERRY_WNO_ERROR
+    "-Wno-error=all -Wno-error=extra -Wno-error=format-nonliteral -Wno-error=init-self -Wno-error=sign-conversion -Wno-error=format-security -Wno-error=missing-declarations -Wno-error=shadow -Wno-error=strict-prototypes -Wno-error=undef -Wno-error=old-style-definition")
+if(NOT EMSCRIPTEN)
+    string(APPEND _JERRY_WNO_ERROR " -Wno-error=logical-op")
+endif()
+set(EXTERNAL_COMPILE_FLAGS "${_JERRY_WNO_ERROR}"
     CACHE STRING "external compile flags for jerryscript" FORCE)
 
 # ── 诊断构建(issue #4:Ubuntu 四个 JS App 段错误,堆元数据被静默破坏) ──
@@ -171,6 +182,11 @@ endif()
 
 # ── CantoMk6 Core Library(根目录作为子目录加入) ───────────────
 set(COS_PLATFORM "Native" CACHE STRING "Platform" FORCE)
+if(EMSCRIPTEN)
+    # 根 CMakeLists.txt 在 COS_IS_WASM 下把 COS_SYS_ROOT_DIR 设为 "/",
+    # 与 --preload-file <fs>@/ 挂载到 MEMFS 根的结构一致。
+    set(COS_IS_WASM 1 CACHE STRING "WASM build" FORCE)
+endif()
 add_subdirectory(${PROJECT_ROOT} cantomk6os_build)
 
 # simulator/ 置于 include 路径【首位】(BEFORE + SYSTEM 去警告)。必须 BEFORE:
@@ -223,6 +239,14 @@ target_compile_options(cantomk6os_lib PRIVATE
     -Wno-error=incompatible-pointer-types
     -Wno-error=int-conversion
     -Wno-error=implicit-int)
+
+if(EMSCRIPTEN)
+    # src/services/time/cos_service_time.c 在 COS_SIMULATOR 分支没有显式包含
+    # <time.h>/<sys/time.h>（glibc 下由 lvgl.h 间接带入，musl/emcc 下不会），
+    # src/ 不可改，故在 Web 构建统一强制包含。
+    target_compile_options(cantomk6os_lib PRIVATE
+        -include "${SIM_DIR}/web/em_force_include.h")
+endif()
 
 # ── 模拟器可执行 ───────────────────────────────────────────────
 # main.c:SDL 窗口/输入接线(触摸/表冠/侧键/键盘)+ --xxx 冒烟测试分支
@@ -290,14 +314,14 @@ target_link_libraries(cantomk6os_sim PRIVATE
 
 # Linux: 把符号表留在可执行文件里，崩溃时 backtrace_symbols 才能打印符号名；
 # -O0/-g 让 addr2line 能把 CRASH backtrace 的地址映射回源码行（issue #3 排障）。
-if(UNIX AND NOT APPLE)
+if(UNIX AND NOT APPLE AND NOT EMSCRIPTEN)
     target_link_options(cantomk6os_sim PRIVATE -rdynamic)
 endif()
 
 # Winsock2 for the real network socket backend (src/services/network/cos_net_sock_sim.c)
 if(WIN32)
     target_link_libraries(cantomk6os_sim PRIVATE ws2_32)
-else()
+elseif(NOT EMSCRIPTEN)
     # Linux: src/port/critical/cos_port_critical_posix.c 与
     # src/port/file_system/cos_fs_port_posix.c 用 pthread;main.c 用 libm。
     find_package(Threads REQUIRED)
@@ -307,6 +331,7 @@ endif()
 # ── 模拟器文件系统布局(fs/ 与根注入的 COS_SYS_ROOT_DIR 一致) ──
 set(SIM_FS "${CMAKE_BINARY_DIR}/fs")
 
+if(NOT EMSCRIPTEN)
 add_custom_command(TARGET cantomk6os_sim POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/res/img"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/res/font"
@@ -330,6 +355,7 @@ foreach(bin ${RES_ICON_BINS})
             "${bin}" "${SIM_FS}/.sys/res/img/${fname}"
     )
 endforeach()
+endif()
 
 # 宿主系统 CJK 字体 → fs/.sys/res/font/font.ttf(TinyTTF 中文渲染)
 # Windows 取 simhei/msyh;Ubuntu/Debian 取 Noto CJK / 文泉驿 / Droid 回退。
@@ -350,6 +376,7 @@ foreach(_f ${SIM_CJK_CANDIDATES})
     endif()
 endforeach()
 
+if(NOT EMSCRIPTEN)
 if(SIM_CJK_FONT)
     add_custom_command(TARGET cantomk6os_sim POST_BUILD
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
@@ -361,6 +388,7 @@ else()
     message(WARNING
         "No CJK font found - Chinese characters will show as boxes. "
         "Ubuntu: sudo apt install fonts-noto-cjk")
+endif()
 endif()
 
 # ── 打包 8 个官方 app 为 .eapk 并布防到模拟 SD 卡 ──────────────
@@ -416,6 +444,7 @@ target_compile_definitions(cantomk6os_sim PRIVATE
     COS_HOT_RELOAD_PACKER="${COS_PKG_BUILDER}"
 )
 
+if(NOT EMSCRIPTEN)
 # ── Seed sample media(Gallery/Files 类 app 首跑内容) ─────────
 add_custom_command(TARGET cantomk6os_sim POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/gallery" "${SIM_FS}/files"
@@ -431,3 +460,63 @@ add_custom_command(TARGET cantomk6os_sim POST_BUILD
     COMMAND ${Python3_EXECUTABLE} "${SIM_SEED_SD_PY}" "${SIM_FS}"
     COMMENT "Seeding simulator SD card from examples-sdcard"
 )
+endif()
+
+# ── Web (Emscripten) 目标：HTML + JS + WASM ───────────────────
+if(EMSCRIPTEN)
+    # --preload-file 在【链接期】扫描 fs/，因此 staging 必须作为链接前的
+    # 目标依赖，不能像桌面版那样挂 POST_BUILD（那时数据已被烘焙进 .data）。
+    add_custom_target(sim_web_fs_stage
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/res/img"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/res/font"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/config"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/app/apps"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/app/app_data"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/wf/faces"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/wf/wf_data"
+        COMMAND ${CMAKE_COMMAND} -E copy_directory
+                "${PROJECT_ROOT}/resources/images/icon/bin"
+                "${SIM_FS}/.sys/res/img"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/gallery" "${SIM_FS}/files"
+        COMMAND ${Python3_EXECUTABLE} "${SIM_SAMPLES_PY}" "${SIM_FS}"
+        COMMAND ${Python3_EXECUTABLE} "${SIM_SEED_SD_PY}" "${SIM_FS}"
+        COMMENT "Staging simulated filesystem for web build"
+    )
+    add_dependencies(cantomk6os_sim sim_web_fs_stage)
+
+    # 不拷宿主 CJK TTF（约 19MB）：Web 构建使用 COS_FONT_C_MULTI，中文字形由
+    # 编译进 wasm 的 cos_font_han_sans_* 提供，避免 .data 体积膨胀。
+    set(SIM_WEB_DIST "${CMAKE_BINARY_DIR}/dist")
+    set_target_properties(cantomk6os_sim PROPERTIES
+        OUTPUT_NAME "index"
+        SUFFIX ".html"
+        RUNTIME_OUTPUT_DIRECTORY "${SIM_WEB_DIST}"
+    )
+    # 让 HTML 外壳成为链接步骤的依赖：改动 index.html 后重新构建即可更新产物
+    set_property(TARGET cantomk6os_sim APPEND PROPERTY
+        LINK_DEPENDS "${SIM_DIR}/web/index.html")
+    target_link_options(cantomk6os_sim PRIVATE
+        "-sUSE_SDL=2"
+        "-sALLOW_MEMORY_GROWTH=1"
+        "-sINITIAL_MEMORY=33554432"
+        "-sSTACK_SIZE=1048576"
+        "-sFORCE_FILESYSTEM=1"
+        "-sENVIRONMENT=web"
+        # 把 .wasm 与 --preload-file 的 .data 以 base64 内联进 index.js：
+        # file:// 下浏览器禁止 fetch 本地文件(CORS)，内联后无需任何 HTTP 服务器，
+        # 双击 index.html 即可运行（代价是 JS 体积约增大 1/3）。
+        "-sSINGLE_FILE=1"
+        "-sEXPORTED_FUNCTIONS=_main,_sim_web_hotkey,_sim_web_crown,_sim_web_crown_press,_sim_web_side_press"
+        "-sEXPORTED_RUNTIME_METHODS=ccall,cwrap"
+        "--shell-file" "${SIM_DIR}/web/index.html"
+        "--preload-file" "${SIM_FS}@/"
+    )
+    # SINGLE_FILE 只内联 .wasm；把 --preload-file 的 .data 也注入外壳，
+    # 使 dist/ 只剩一个自包含 index.html，双击即可运行（无需 HTTP 服务器）。
+    add_custom_command(TARGET cantomk6os_sim POST_BUILD
+        COMMAND ${Python3_EXECUTABLE} "${SIM_DIR}/web/inline_data.py"
+                "${SIM_WEB_DIST}/index.html" "${SIM_WEB_DIST}/index.data"
+        COMMENT "Inlining preloaded .data into single-file index.html"
+    )
+    message(STATUS "[CantoMk6] Web target: ${SIM_WEB_DIST}/index.html (self-contained, no HTTP server needed)")
+endif()

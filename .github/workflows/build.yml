@@ -117,6 +117,56 @@ jobs:
           include-hidden-files: true
 
   # ──────────────────────────────────────────────────────────────────────────
+  # 模拟器 · Web（Emscripten/WASM，产物：HTML + JS + WASM + 预载 fs 数据包）
+  # ──────────────────────────────────────────────────────────────────────────
+  simulator-web:
+    name: Simulator (Web/WASM)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y ninja-build python3
+
+      - name: Setup Emscripten
+        uses: emscripten-core/setup-emsdk@v15
+        with:
+          version: 7.0.5
+          actions-cache-folder: emsdk-cache
+
+      - name: Configure
+        run: emcmake cmake -S simulator -B build/sim-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+
+      - name: Build
+        run: cmake --build build/sim-web -j"$(nproc)"
+
+      - name: Smoke test (headless Chrome, file://)
+        run: |
+          set -euo pipefail
+          timeout 60 google-chrome --headless --no-sandbox --disable-gpu \
+            --disable-dev-shm-usage --enable-logging=stderr \
+            --virtual-time-budget=12000 --dump-dom \
+            "file://$(pwd)/build/sim-web/dist/index.html" >/dev/null 2>build/web-smoke.log || true
+          if grep -q "CantoMk6OS initialized, entering main loop" build/web-smoke.log; then
+            echo "Web simulator boot OK"
+          else
+            echo "Web simulator failed to boot:"
+            tail -60 build/web-smoke.log
+            exit 1
+          fi
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-web
+          path: build/sim-web/dist/index.html
+          if-no-files-found: error
+
+  # ──────────────────────────────────────────────────────────────────────────
   # 固件 · ESP32-S3（ESP-IDF v5.3.1）
   # 刷机必要文件:bootloader.bin / partition-table.bin / 应用固件 /
   #             merged-binary.bin(单文件一键刷) / flasher_args.json(偏移)

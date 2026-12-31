@@ -104,10 +104,34 @@ cmake --build simulator/build --target breach_eapk -j 8   # 示例：入侵协�
 - **改 JS 不生效** → 见第 5 节，删运行实例安装目录强制重装。
 - **`cos`/SNI 相关**：JS 运行时按 `cos.*` 桥接（`src/script_engine/sni/`），勿依赖未注册 API（如 `clearFlag`），事件回调内 `cos` 全局不可解析，需闭包捕获。
 
-## 8. 其它构建目标（简介）
+## 8. 其它构建目标
+
+### 8.1 Web 模拟器（Emscripten / WASM）
+
+浏览器版与桌面模拟器共用 `simulator/main.c` 与全部 Core / UI / JS 代码，只把 SDL2 换成 Emscripten 内置 SDL 端口。用 `-sSINGLE_FILE=1` 把 `.wasm` 与预载 `.data` 全部 base64 内联，产物是**单个自包含 `build/sim-web/dist/index.html`**，双击即可运行，无需 HTTP 服务器或 Python。
+
+前置：Emscripten SDK（`emcc` 在 `PATH` 中）、CMake、Ninja、Python 3。
+
+```bash
+source /path/to/emsdk/emsdk_env.sh
+emcmake cmake -S simulator -B build/sim-web -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build/sim-web -j"$(nproc)"
+```
+
+产物在 `build/sim-web/dist/index.html`：单个自包含文件，内含页面外壳、胶水 JS、内联 `.wasm`（Core + LVGL + JerryScript）与内联 `.data`（预载 `fs/` → MEMFS 根 `/`）。
+
+直接用浏览器打开（双击或拖入浏览器），**无需 HTTP 服务器或 Python**。
+
+说明：
+- 主循环改用 `emscripten_set_main_loop()`，不再在 C 里 `while(1)` + `nanosleep`，否则会阻塞浏览器页面。
+- 文件系统走 Emscripten MEMFS（`--preload-file fs@/`），因此热重载（`--hot-reload`）与场景目录子进程模式在 Web 端不可用。
+- 为控制体积不打包宿主 CJK TTF；Web 构建使用 `COS_FONT_C_MULTI`，中文字形由编入 wasm 的 `cos_font_han_sans_*` 提供。
+- 交互：画布支持鼠标/触摸（拖动=滑动、点击=点按），滚轮=表冠，中键=表冠按下，X1=侧键；右侧面板提供等价的屏幕按钮与热键按钮。
+- 网络服务（Wi-Fi / 代理 / socket 等）未做 Web 适配。
+
+### 8.2 MCU（ESP-IDF）
 
 - **MCU（ESP-IDF）**：`COS_PLATFORM` 非 `Native`，`fs/` 位于工程根（`COS_SYS_ROOT_DIR` 指向源码 `fs/`），走 ESP-IDF 工具链，非本模拟器流程。
-- **WASM**：`COS_IS_WASM=1`，`COS_SYS_ROOT_DIR="/"`，见根 `CMakeLists.txt` 分支。
 
 ---
 
