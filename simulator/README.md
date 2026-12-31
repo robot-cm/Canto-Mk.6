@@ -143,7 +143,10 @@ simulator/
 
 ## 已知限制
 
-- 目标文件系统重定向到 `simulator/build/fs/`（即 `COS_SYS_ROOT_DIR`）
+- 目标文件系统重定向到 `simulator/build/fs/`（即 `COS_SYS_ROOT_DIR`）；
+  构建时会把 `examples-sdcard/` 的内容铺到 `fs/sdcard/`（album 示例图、
+  calendar、flash、history、prof_monitor、relic、texthub、theme/icons、
+  watchface 图片包等，与真机 SD 卡结构一致）
 - 无真实 RTC / 电池 / 传感器硬件，时间与电量由假硬件提供
 - 网络走 socket 模拟后端（Windows 链接 `ws2_32`，Linux 走 POSIX socket）
 - 中文显示依赖宿主 CJK 字体：Windows 取 `C:/Windows/Fonts/simhei.ttf`，

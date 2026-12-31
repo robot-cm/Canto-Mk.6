@@ -1,0 +1,9 @@
+# Canto Mk.6 示例文本
+
+这是一个 Texthub 示例文件,用于验证文本阅读器。
+
+- 支持 .txt 与 .md 文件
+- 支持中文与英文混排
+- 支持收藏(stars)与历史记录
+
+Hello from Canto Mk.6!

@@ -45,8 +45,9 @@ jobs:
           mkdir -p dist
           cp build/sim/cantomk6os_sim dist/
           cp -r build/sim/fs dist/fs
-          # 说明:资源根目录 COS_SYS_ROOT_DIR 在编译期被烘焙为 build/sim/fs 的
-          # 绝对路径;此产物用于存档/CI 校验,如需本地运行请按 BUILD.md 重新构建。
+          # 说明:编译期烘焙的 COS_SYS_ROOT_DIR 是 runner 的绝对路径,模拟器
+          # 启动时会自动回退到「可执行文件同级 fs/」或「当前目录 fs/」,
+          # 因此保持 dist/ 下 exe 与 fs/ 同级即可直接运行。
 
       - name: Upload artifact
         uses: actions/upload-artifact@v4

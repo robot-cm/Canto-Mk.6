@@ -320,15 +320,14 @@ add_custom_command(TARGET cantomk6os_sim POST_BUILD
 
 # ── 内置资源布防(与真机 flash 资源 1:1) ───────────────────────
 # 系统图标 .bin → fs/.sys/res/img/(LVGL lodepng 按 magic bytes 解码,不挑扩展名)
+# 应用图标 → fs/sdcard/theme/icons/ 由 cos_seed_sdcard.py 从 examples-sdcard 布防
 file(GLOB RES_ICON_BINS ${PROJECT_ROOT}/resources/images/icon/bin/*.bin)
 foreach(bin ${RES_ICON_BINS})
     get_filename_component(fname ${bin} NAME)
     add_custom_command(TARGET cantomk6os_sim POST_BUILD
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/sdcard/theme/icons"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/.sys/res/img"
         COMMAND ${CMAKE_COMMAND} -E copy_if_different
             "${bin}" "${SIM_FS}/.sys/res/img/${fname}"
-        COMMAND ${CMAKE_COMMAND} -E copy_if_different
-            "${bin}" "${SIM_FS}/sdcard/theme/icons/${fname}"
     )
 endforeach()
 
@@ -373,6 +372,7 @@ endif()
 
 set(COS_PKG_BUILDER "${PROJECT_ROOT}/scripts/cos_pkg_builder.py")
 set(SIM_SAMPLES_PY  "${PROJECT_ROOT}/scripts/cos_make_samples.py")
+set(SIM_SEED_SD_PY  "${PROJECT_ROOT}/scripts/cos_seed_sdcard.py")
 
 # helper:打包一个 app → .sys/app/<pkg>.eapk + 布防到模拟 SD 卡
 # (SD 布防挂在 <name>_eapk 目标的 POST_BUILD 上:改 apps/<name>/ 下任意
@@ -421,4 +421,13 @@ add_custom_command(TARGET cantomk6os_sim POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E make_directory "${SIM_FS}/gallery" "${SIM_FS}/files"
     COMMAND ${Python3_EXECUTABLE} "${SIM_SAMPLES_PY}" "${SIM_FS}"
     COMMENT "Seeding sample gallery images and text files"
+)
+
+# ── Seed SD card from examples-sdcard/ (与真机 SD 卡目录结构对齐) ──
+# 复制 examples-sdcard/* → fs/sdcard/(跳过 apps/,模拟器自行打包最新 .eapk)。
+# 包含 album 示例图、calendar、flash、history、prof_monitor、relic、
+# texthub、theme/icons、watchface 图片包等。
+add_custom_command(TARGET cantomk6os_sim POST_BUILD
+    COMMAND ${Python3_EXECUTABLE} "${SIM_SEED_SD_PY}" "${SIM_FS}"
+    COMMENT "Seeding simulator SD card from examples-sdcard"
 )

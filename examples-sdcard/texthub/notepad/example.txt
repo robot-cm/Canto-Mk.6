@@ -1,0 +1,5 @@
+Notepad sample note
+
+1. 打开 Notepad 应用
+2. 选择此文件即可编辑
+3. 每 3 秒自动保存

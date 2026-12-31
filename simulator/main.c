@@ -9,8 +9,10 @@
 #include <stdlib.h>
 #include <signal.h>
 #include <time.h>
+#include <sys/stat.h>
 #ifdef _WIN32
 #include <windows.h>
+#include <direct.h>
 #else
 #include <unistd.h>
 #endif
@@ -2954,9 +2956,120 @@ static const char *_sim_legacy_flag_call(const char *flag)
     return NULL;
 }
 
+/* Runtime fs root resolution:
+ * COS_SYS_ROOT_DIR is baked as the build-machine absolute path (<build>/fs/).
+ * CI artifacts (dist/exe + dist/fs) or a relocated build directory therefore
+ * cannot find fs/, so the plugin manager sees no installed apps and the App
+ * page renders blank. If the baked root is unavailable, fall back to
+ * <exe_dir>/fs or <cwd>/fs (or cwd itself) at runtime. */
+static int _sim_dir_exists(const char *path)
+{
+    if (!path || !path[0])
+        return 0;
+#ifdef _WIN32
+    DWORD attr = GetFileAttributesA(path);
+    return attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_DIRECTORY);
+#else
+    struct stat st;
+    return stat(path, &st) == 0 && S_ISDIR(st.st_mode);
+#endif
+}
+
+static void _sim_resolve_fs_root(const char *argv0)
+{
+    char probe[COS_FS_PATH_MAX + 16];
+
+    /* 1) Keep the compiled-in root when it is actually present. */
+    char baked[COS_FS_PATH_MAX];
+    if (cos_fs_realpath("/", baked, sizeof(baked)))
+    {
+        snprintf(probe, sizeof(probe), "%s.sys", baked);
+        if (_sim_dir_exists(probe))
+            return;
+    }
+
+    /* 2) Directory containing the executable. */
+    char exe_dir[COS_FS_PATH_MAX] = {0};
+#ifdef _WIN32
+    char exe_path[COS_FS_PATH_MAX];
+    DWORD n = GetModuleFileNameA(NULL, exe_path, sizeof(exe_path));
+    if (n > 0 && n < sizeof(exe_path))
+    {
+        strncpy(exe_dir, exe_path, sizeof(exe_dir) - 1);
+        char *slash = strrchr(exe_dir, '\\');
+        char *slash2 = strrchr(exe_dir, '/');
+        if (slash2 && (!slash || slash2 > slash))
+            slash = slash2;
+        if (slash)
+            *slash = '\0';
+    }
+#else
+    ssize_t n = readlink("/proc/self/exe", exe_dir, sizeof(exe_dir) - 1);
+    if (n > 0)
+    {
+        exe_dir[n] = '\0';
+        char *slash = strrchr(exe_dir, '/');
+        if (slash)
+            *slash = '\0';
+    }
+#endif
+    if (!exe_dir[0] && argv0)
+    {
+        strncpy(exe_dir, argv0, sizeof(exe_dir) - 1);
+        char *slash = strrchr(exe_dir, '/');
+#ifdef _WIN32
+        char *bslash = strrchr(exe_dir, '\\');
+        if (bslash && (!slash || bslash > slash))
+            slash = bslash;
+#endif
+        if (slash)
+            *slash = '\0';
+        else
+            exe_dir[0] = '\0';
+    }
+
+    char cand[3][COS_FS_PATH_MAX];
+    int nc = 0;
+    if (exe_dir[0])
+    {
+        snprintf(cand[nc], sizeof(cand[nc]), "%s/fs", exe_dir);
+        nc++;
+    }
+    char cwd[COS_FS_PATH_MAX];
+#ifdef _WIN32
+    if (_getcwd(cwd, sizeof(cwd)))
+#else
+    if (getcwd(cwd, sizeof(cwd)))
+#endif
+    {
+        snprintf(cand[nc], sizeof(cand[nc]), "%s/fs", cwd);
+        nc++;
+        if (nc < 3)
+        {
+            snprintf(cand[nc], sizeof(cand[nc]), "%s", cwd);
+            nc++;
+        }
+    }
+
+    for (int i = 0; i < nc; i++)
+    {
+        if (!_sim_dir_exists(cand[i]))
+            continue;
+        snprintf(probe, sizeof(probe), "%s/.sys", cand[i]);
+        if (_sim_dir_exists(probe))
+        {
+            cos_fs_set_root(cand[i]);
+            printf("[INFO] [Sim] fs root resolved at runtime: %s\n", cand[i]);
+            return;
+        }
+    }
+    printf("[WARN] [Sim] fs/ not found (baked root unavailable); App list may be empty\n");
+}
+
 int main(int argc, char *argv[])
 {
     g_sim_exe = argv[0];
+    _sim_resolve_fs_root(argv[0]);
     printf("CantoMk6OS Desktop Simulator\n");
     printf("=========================\n\n");
 

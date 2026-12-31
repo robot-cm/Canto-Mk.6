@@ -1,0 +1,4 @@
+brightness=31
+bt=0
+wifi=1
+power=beastmode

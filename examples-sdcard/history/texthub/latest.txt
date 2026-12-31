@@ -1,0 +1,5 @@
+/sdcard/texthub/example.txt
+0
+
+/sdcard/texthub
+0

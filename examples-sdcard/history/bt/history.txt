@@ -1,0 +1,2 @@
+AA:BB:CC:DD:EE:01|Canto Buds|3
+11:22:33:44:55:66|Desk Speaker|1

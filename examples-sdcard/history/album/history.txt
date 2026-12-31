@@ -1,0 +1,4 @@
+/sdcard/album/example_red.jpg
+/sdcard/album/example_red.jpg
+/sdcard/album
+0
