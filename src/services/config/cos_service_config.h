@@ -71,6 +71,14 @@ extern "C" {
  * @brief Initialize on first system run
  */
 void cos_service_config_init(void);
+
+/**
+ * @brief Force writing any pending (debounced) configuration changes to disk
+ * @note Writes are normally flushed automatically after a short quiet period
+ *       and before system sleep; call this explicitly if an immediate
+ *       persistence guarantee is required.
+ */
+void cos_config_flush(void);
 /**
  * @brief Set boolean type configuration item
  * @param key Configuration item key

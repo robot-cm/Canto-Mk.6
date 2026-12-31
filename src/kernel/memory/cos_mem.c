@@ -241,7 +241,8 @@ void lv_mem_monitor_core(lv_mem_monitor_t *mon_p)
     *mon_p = mon;
     cos_critical_leave(ctx);
 #else
-    LV_UNUSED(mon_p);
+    if (mon_p)
+        memset(mon_p, 0, sizeof(*mon_p));
 #endif /* COS_MEM_TRACK_ENABLE */
     return;
 }

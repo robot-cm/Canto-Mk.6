@@ -103,6 +103,18 @@ static uint32_t s_cur_bucket_size;
 static uint32_t s_cur_bucket_idx;   /* 当前已加载 bucket 索引(避免重复加载) */
 static bool s_loaded;
 
+/* Direct-mapped cache of bucket first-checkpoint norms. Binary search probes
+ * the same upper-level buckets on every query, so caching them removes most
+ * of the random SD reads (~11 -> ~4 per lookup). */
+#define DICT_CP_CACHE_SLOTS 128
+
+typedef struct {
+    uint32_t bucket;              /* UINT32_MAX = empty slot */
+    char     norm[DICT_NORM_CAP];
+} dict_cp_cache_t;
+
+static dict_cp_cache_t *s_cp_cache;
+
 static bool _read_full(uint8_t *buf, size_t size)
 {
     size_t got = 0;
@@ -171,6 +183,10 @@ static void _dict_close(void)
         cos_free(s_bucket_buf);
         s_bucket_buf = NULL;
     }
+    if (s_cp_cache) {
+        cos_free(s_cp_cache);
+        s_cp_cache = NULL;
+    }
     s_loaded = false;
     s_cur_bucket_size = 0;
     s_cur_bucket_idx = UINT32_MAX;
@@ -231,6 +247,14 @@ static bool _dict_open(void)
         return false;
     }
 
+    /* Checkpoint norm cache (optional optimization; skip on OOM). */
+    if (!s_cp_cache) {
+        s_cp_cache = (dict_cp_cache_t *)cos_malloc((size_t)DICT_CP_CACHE_SLOTS * sizeof(dict_cp_cache_t));
+        if (s_cp_cache) {
+            for (int i = 0; i < DICT_CP_CACHE_SLOTS; i++) s_cp_cache[i].bucket = UINT32_MAX;
+        }
+    }
+
     s_loaded = true;
     return true;
 }
@@ -264,9 +288,20 @@ static int32_t _find_bucket(const char *norm)
 
     while (lo <= hi) {
         int32_t mid = (lo + hi) / 2;
-        uint64_t cp_off = _rd_u64(s_idx_buf + (size_t)mid * DICT_BUCKET_INDEX_ITEM);
-        if (!_read_cp_from_file(cp_off, cpn, sizeof(cpn))) break;
-        int cmp = strcmp(cpn, norm);
+        dict_cp_cache_t *slot = s_cp_cache ? &s_cp_cache[(uint32_t)mid % DICT_CP_CACHE_SLOTS] : NULL;
+        const char *cp = NULL;
+        if (slot && slot->bucket == (uint32_t)mid) {
+            cp = slot->norm;
+        } else {
+            uint64_t cp_off = _rd_u64(s_idx_buf + (size_t)mid * DICT_BUCKET_INDEX_ITEM);
+            if (!_read_cp_from_file(cp_off, cpn, sizeof(cpn))) break;
+            cp = cpn;
+            if (slot) {
+                slot->bucket = (uint32_t)mid;
+                memcpy(slot->norm, cpn, sizeof(slot->norm));
+            }
+        }
+        int cmp = strcmp(cp, norm);
         if (cmp <= 0) {
             ans = mid;
             lo = mid + 1;
@@ -282,7 +317,7 @@ static bool _load_bucket(uint32_t bi)
     const uint8_t *idx = s_idx_buf + (size_t)bi * DICT_BUCKET_INDEX_ITEM;
     uint64_t data_off = _rd_u64(idx + 32);
     uint32_t dsize = _rd_u32(idx + 16);
-    COS_LOG_I("dict: load bucket=%u data_off=%llu dsize=%u",
+    COS_LOG_D("dict: load bucket=%u data_off=%llu dsize=%u",
               (unsigned)bi, (unsigned long long)data_off, (unsigned)dsize);
     if (dsize == 0 || dsize > DICT_BUCKET_BUF_CAP) {
         COS_LOG_E("dict: bad dsize=%u cap=%u", (unsigned)dsize, (unsigned)DICT_BUCKET_BUF_CAP);
@@ -356,7 +391,7 @@ static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
     uint32_t cp_start = _rd_u32(b + 16);
     uint32_t entry_start = _rd_u32(b + 20);
     uint32_t dsize = s_cur_bucket_size;
-    COS_LOG_I("dict: bkt entries=%u cps=%u cp_start=%u ent_start=%u dsize=%u",
+    COS_LOG_D("dict: bkt entries=%u cps=%u cp_start=%u ent_start=%u dsize=%u",
               (unsigned)b_entry_count, (unsigned)b_cp_count,
               (unsigned)cp_start, (unsigned)entry_start, (unsigned)dsize);
 
@@ -403,7 +438,7 @@ static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
 
     uint32_t end_entry_idx = start_entry_idx + s_checkpoint_every;
     if (end_entry_idx > b_entry_count) end_entry_idx = b_entry_count;
-    COS_LOG_I("dict: sel_cp idx=%u off=%u scan=[%u,%u)",
+    COS_LOG_D("dict: sel_cp idx=%u off=%u scan=[%u,%u)",
               (unsigned)start_entry_idx, (unsigned)start_entry_off,
               (unsigned)start_entry_idx, (unsigned)end_entry_idx);
 
@@ -432,11 +467,11 @@ static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
 
         int cmp = strcmp(nw, norm);
         if (cmp == 0) {
-            COS_LOG_I("dict: hit '%s'", nw);
+            COS_LOG_D("dict: hit '%s'", nw);
             return _fill_result(b + eoff, out, cap);
         }
         if (cmp > 0) {
-            COS_LOG_I("dict: miss, '%s' > '%s' after %u entries",
+            COS_LOG_D("dict: miss, '%s' > '%s' after %u entries",
                       nw, norm, (unsigned)(eidx - start_entry_idx));
             break;   /* sorted, rest are larger */
         }
@@ -444,7 +479,7 @@ static bool _lookup_in_bucket(const char *norm, char *out, size_t cap)
         eoff += total;
         eidx++;
     }
-    COS_LOG_I("dict: miss, scanned %u entries eoff=%u dsize=%u",
+    COS_LOG_D("dict: miss, scanned %u entries eoff=%u dsize=%u",
               (unsigned)(eidx - start_entry_idx), (unsigned)eoff, (unsigned)dsize);
     return false;
 }
@@ -454,10 +489,10 @@ static bool dict_lookup(const char *query, char *out, size_t cap)
 {
     char norm[DICT_NORM_CAP];
     if (_norm(query, norm, sizeof(norm)) == 0) return false;
-    COS_LOG_I("dict: lookup norm='%s'", norm);
+    COS_LOG_D("dict: lookup norm='%s'", norm);
 
     int32_t bi = _find_bucket(norm);
-    COS_LOG_I("dict: bucket=%d", (int)bi);
+    COS_LOG_D("dict: bucket=%d", (int)bi);
     if (bi < 0) return false;
     if (!_load_bucket((uint32_t)bi)) {
         COS_LOG_E("dict: load bucket %d failed", (int)bi);
@@ -568,7 +603,7 @@ static bool _fuzzy_open(dict_fuzzy_t *fz, const char *query, char *first_word,
 {
     memset(fz, 0, sizeof(*fz));
     if (_norm(query, fz->prefix, sizeof(fz->prefix)) == 0) return false;
-    COS_LOG_I("dict: fuzzy open prefix='%s'", fz->prefix);
+    COS_LOG_D("dict: fuzzy open prefix='%s'", fz->prefix);
 
     int32_t bi = _find_bucket(fz->prefix);
     if (bi < 0) {
@@ -761,7 +796,9 @@ static void _add_row(const char *text, cos_font_size_t fs, uint32_t color, int *
     cos_label_set_font_size(lb, fs);
     lv_obj_set_style_text_line_space(lb, 2, 0);
     lv_label_set_text(lb, text);
-    lv_obj_update_layout(s_scroll);
+    /* Only this new label needs measuring; updating the whole scroll subtree
+     * for every row is O(n^2) on a long definition. */
+    lv_obj_update_layout(lb);
     *y += lv_obj_get_height(lb) + 6;
 }
 
@@ -781,7 +818,7 @@ static void _render_result(const char *word, const char *phon, const char *rest)
     lv_obj_set_style_text_color(title, lv_color_hex(_UI_ACCENT), 0);
     cos_label_set_font_size(title, COS_FONT_SIZE_TALL);
     lv_label_set_text(title, word);
-    lv_obj_update_layout(s_scroll);
+    lv_obj_update_layout(title);
     y += lv_obj_get_height(title) + 6;
 
     if (phon && phon[0]) {
@@ -1030,8 +1067,7 @@ static void _render_search_list(void)
     int32_t h = lv_obj_get_height(s_scroll);
     int guard = 0;
     while (s_fuzzy_more && s_fuzzy_y < (int)h && guard++ < 8) {
-        _fuzzy_load_more();
-        lv_obj_update_layout(s_scroll);
+        _fuzzy_load_more();   /* already refreshes layout once per page */
     }
     _show_result_ui();
 }

@@ -533,6 +533,36 @@ char *cos_storage_read_file_immediate(const char *path)
     return buf;
 }
 
+char *cos_storage_read_file_prefix(const char *path, size_t max_len)
+{
+    if (!path || max_len == 0)
+        return NULL;
+
+    cos_file_t fp = cos_fs_open_read(path);
+    if (fp == COS_FILE_INVALID)
+        return NULL;
+
+    char *buf = cos_malloc(max_len + 1);
+    if (!buf)
+    {
+        COS_LOG_E("Failed to allocate memory for prefix read");
+        cos_fs_close(fp);
+        return NULL;
+    }
+
+    ssize_t bytes_read = cos_fs_read(fp, buf, max_len);
+    cos_fs_close(fp);
+    if (bytes_read < 0)
+    {
+        cos_free(buf);
+        return NULL;
+    }
+    if ((size_t)bytes_read > max_len)
+        bytes_read = (ssize_t)max_len;
+    buf[bytes_read] = '\0';
+    return buf;
+}
+
 cos_result_t cos_storage_write_file(const char *path, const void *data, size_t data_size)
 {
 #if COS_DFW_ENABLE

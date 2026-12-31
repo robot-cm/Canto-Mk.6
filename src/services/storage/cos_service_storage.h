@@ -168,6 +168,18 @@ cos_result_t cos_storage_create_file_if_not_exist(const char *path, const char *
 char *cos_storage_read_file(const char *path);
 
 /**
+ * @brief Read at most max_len leading bytes of a file into a NUL-terminated buffer
+ * @param path File path
+ * @param max_len Maximum number of bytes to read (must be > 0)
+ * @return char* Dynamically allocated NUL-terminated buffer (may be empty for an
+ *               empty file); NULL if the file cannot be opened/read or on OOM
+ * @note For callers that only need a header/prefix (e.g. previewing a large
+ *       text file or parsing a small meta file) without loading the whole file.
+ * @warning Must use `cos_free` to release memory after using the data
+ */
+char *cos_storage_read_file_prefix(const char *path, size_t max_len);
+
+/**
  * @brief Write to file
  * @param path File path
  * @param data Data pointer

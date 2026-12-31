@@ -147,7 +147,8 @@ static bool _read_meta(const char *clip_dir, clip_info_t *info)
     snprintf(path, sizeof(path), "%s/meta.txt", clip_dir);
 #pragma GCC diagnostic pop
 
-    char *txt = cos_storage_read_file(path);
+    /* meta.txt is a short one-line header: only read its prefix. */
+    char *txt = cos_storage_read_file_prefix(path, 128);
     if (!txt) return false;
 
     long fps = 0, w = 0, h = 0, frames = 0, segf = 0, segs = 0, dur = 0;

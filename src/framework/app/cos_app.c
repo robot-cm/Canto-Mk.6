@@ -130,7 +130,10 @@ static cos_result_t _cos_app_order_load(void)
         return _cos_app_order_save();
     }
 
-    // Ensure all system built-in apps exist in order list
+    // Ensure all system built-in apps exist in order list.
+    // Track changes and save ONCE after the loops instead of rewriting the
+    // whole config file for every missing entry.
+    bool order_changed = false;
     for (int si = 0; si < COS_SYS_APP_LAST; si++)
     {
         const char *sys_id = cos_sys_app_id_list[si];
@@ -149,7 +152,7 @@ static cos_result_t _cos_app_order_load(void)
         if (!has_sys)
         {
             cJSON_AddItemToArray(app_order_json, cJSON_CreateString(sys_id));
-            _cos_app_order_save();
+            order_changed = true;
         }
     }
     for (int i = 0; i < COS_NATIVE_APP_LAST; i++)
@@ -170,8 +173,12 @@ static cos_result_t _cos_app_order_load(void)
         if (!has_native)
         {
             cJSON_AddItemToArray(app_order_json, cJSON_CreateString(native_id));
-            _cos_app_order_save();
+            order_changed = true;
         }
+    }
+    if (order_changed)
+    {
+        return _cos_app_order_save();
     }
 
     return COS_OK;

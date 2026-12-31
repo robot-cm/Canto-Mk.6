@@ -114,7 +114,9 @@ static bool np_open_path(const char *path)
 {
     if (!path || !path[0] || !cos_storage_is_file(path))
         return false;
-    char *buf = cos_storage_read_file(path);
+    /* Only NP_MAX_TEXT bytes can ever be shown/edited: read just that prefix
+     * instead of loading an arbitrarily large file into RAM. */
+    char *buf = cos_storage_read_file_prefix(path, NP_MAX_TEXT);
     if (!buf)
     {
         cos_file_t fp = cos_fs_open_read(path);

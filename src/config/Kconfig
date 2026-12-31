@@ -76,8 +76,8 @@ config COS_OVERRIDE_LVGL_STDLIB_MALLOC_ENABLE
     default y
 
 config COS_MEM_TRACK_ENABLE
-    bool "Enable memory tracking"
-    default y
+    bool "Enable memory tracking (debug only: O(N) scan per alloc/free)"
+    default n
 
 endmenu
 

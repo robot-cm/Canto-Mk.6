@@ -900,7 +900,8 @@ static void _tile_enter(int tap_x, int tap_y)
 #pragma GCC diagnostic ignored "-Wformat-truncation"
     snprintf(mpath, sizeof(mpath), "%s/meta.txt", dir);
 #pragma GCC diagnostic pop
-    char *meta = cos_storage_read_file(mpath);
+    /* meta.txt is a short "ow oh ts cols rows" line: only read its prefix. */
+    char *meta = cos_storage_read_file_prefix(mpath, 128);
     if (!meta) {
         _show_msg("NO HD DATA\nRun album_optimize.py");
         return;

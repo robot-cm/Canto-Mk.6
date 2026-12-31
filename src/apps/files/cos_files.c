@@ -193,6 +193,9 @@ static void _files_build_list(void)
 /* ------------------------------------------------------------------ */
 /* VIEW mode                                                          */
 /* ------------------------------------------------------------------ */
+/* Maximum bytes loaded into the text viewer preview. */
+#define _FILES_VIEW_MAX_BYTES 8192
+
 static void _files_open_viewer(const char *path)
 {
     /* copy the path before we clear the (still-alive) list content */
@@ -214,7 +217,9 @@ static void _files_open_viewer(const char *path)
         s_fctx.view_text = NULL;
     }
 
-    char *txt = cos_storage_read_file(path);
+    /* Preview only the head of the file: avoids allocating/rendering huge
+     * files in the LVGL label. */
+    char *txt = cos_storage_read_file_prefix(path, _FILES_VIEW_MAX_BYTES);
     s_fctx.view_text = txt;   /* freed on destroy / next open */
 
     lv_obj_t *ta = lv_label_create(s_fctx.content);

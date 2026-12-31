@@ -89,8 +89,10 @@
 #define COS_OVERRIDE_LVGL_STDLIB_MALLOC_ENABLE (LV_USE_STDLIB_MALLOC == LV_STDLIB_CUSTOM)
 #endif
 
+/* O(N) per-allocation pointer tracking (2048-entry linear scan + 16 KB table).
+ * Kept OFF by default for performance; enable in debug builds when needed. */
 #ifndef COS_MEM_TRACK_ENABLE
-#define COS_MEM_TRACK_ENABLE 1
+#define COS_MEM_TRACK_ENABLE 0
 #endif
 
 /* Image cache -------------------------------------------------*/
