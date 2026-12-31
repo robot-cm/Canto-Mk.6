@@ -127,6 +127,12 @@
 /* ── LodePNG(强制,图片解码) ─────────────────────────── */
 #define LV_USE_LODEPNG          1
 
+/* ── 图片缓存(强制) ───────────────────────────────────
+ * 全屏壁纸/相册图解码后为 ARGB8888: 240x240 即 230KB,超过 LVGL 默认
+ * 128KB 缓存上限会导致 lv_draw_image_normal_helper 打开图片失败
+ * (壁纸包/图片包不显示)。与真机 sdkconfig 保持一致使用 1MB。 */
+#define LV_CACHE_DEF_SIZE       (1024 * 1024)
+
 /* ── 字体(MONTSERRAT_14/30 为强制) ──────────────────── */
 /* 支持 lv_font_conv 生成的压缩字体(cos_font_jbm_* / han_sans_*) */
 #define LV_USE_FONT_COMPRESSED  1
