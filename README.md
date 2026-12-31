@@ -4,6 +4,8 @@
 
 ## 使用演示
 
+[在线模拟器](https://robot-cm.github.io/Canto-Mk.6/)
+
 https://github.com/user-attachments/assets/9976ee8d-ce73-4c48-807b-9488b6f8d0cd
 
 [▶ 若上方视频无法播放，可观看仓库内录屏（WebM，约 5 分钟）](docs/assets/usage_videos/%E5%BD%95%E5%B1%8F%202026-12-31%2017-53-35.webm)
